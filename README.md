@@ -2,7 +2,13 @@
 
 **Your self-hosted audiobooks.**
 
-SpokenShelf is an iPhone, Apple Watch, and CarPlay audiobook player for [Audiobookshelf](https://www.audiobookshelf.org/), the free, open-source self-hosted audiobook server. It is for people who run an Audiobookshelf server or have an account on one; it does not sell or supply books.
+<p>
+  <a href="https://apps.apple.com/app/id6764168676">
+    <img src="https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg" alt="Download on the App Store" height="48">
+  </a>
+</p>
+
+SpokenShelf is a bare-bones, no-frills iPhone, Apple Watch, and CarPlay audiobook player for [Audiobookshelf](https://www.audiobookshelf.org/)—built to be fast, responsive, and light on your device. It is for people who run an Audiobookshelf server or have an account on one; it does not sell or supply books.
 
 > SpokenShelf is an independent app and is not affiliated with the Audiobookshelf project.
 

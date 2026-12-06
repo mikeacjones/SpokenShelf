@@ -5,26 +5,26 @@ import ShelfCore
 import UIKit
 
 /// Single sign-on through the server's OpenID mobile flow (checked against
-/// AudiobookShelf 2.38.0, server/Auth.js and server/auth/OidcAuthStrategy.js):
+/// Audiobookshelf 2.38.0, server/Auth.js and server/auth/OidcAuthStrategy.js):
 ///
-/// 1. `GET /auth/openid?response_type=code&redirect_uri=audiobookshelf://oauth
+/// 1. `GET /auth/openid?response_type=code&redirect_uri=spokenshelf://oauth
 ///    &code_challenge=…&code_challenge_method=S256&state=…` answers with a
 ///    redirect to the identity provider and sets the session cookies. This
 ///    request goes through our own cookie-keeping URLSession, not the
 ///    browser, because step 3 needs the same session.
 /// 2. The provider's page opens in `ASWebAuthenticationSession`; after
 ///    login the server's `/auth/openid/mobile-redirect` sends the browser
-///    to `audiobookshelf://oauth?code=…&state=…`.
+///    to `spokenshelf://oauth?code=…&state=…`.
 /// 3. `GET /auth/openid/callback?state=…&code=…&code_verifier=…` on the same
 ///    session answers with the user and, because the auth method is
 ///    "openid-mobile", the access and refresh tokens.
 ///
-/// The redirect URI must be in the server's allowed mobile redirect URIs;
-/// `audiobookshelf://oauth` is the server's default.
+/// The redirect URI must be in the server's allowed mobile redirect URIs
+/// (`authOpenIDMobileRedirectURIs`).
 @MainActor
 final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
-    static let redirectURI = "audiobookshelf://oauth"
-    static let callbackScheme = "audiobookshelf"
+    static let redirectURI = "spokenshelf://oauth"
+    static let callbackScheme = "spokenshelf"
 
     private let base: URL
     private let headers: [String: String]

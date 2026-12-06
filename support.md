@@ -42,6 +42,10 @@ Settings; SpokenShelf uses it whenever your server answers there.
 Add them under the server settings as custom headers. They are stored in the
 Keychain.
 
+**My server uses single sign-on (OpenID / OIDC).**
+Add `spokenshelf://oauth` to your Audiobookshelf server's Allowed Mobile
+Redirect URIs under Settings, Authentication, OpenID Connect.
+
 **Can I listen offline?**
 Yes. A book you start downloads automatically (over Wi-Fi, unless you allow
 cellular downloads), and listening done offline syncs to your server when you

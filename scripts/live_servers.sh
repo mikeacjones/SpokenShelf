@@ -128,7 +128,7 @@ setup() { # address library-name server
       authOpenIDIssuerURL: $in, authOpenIDAuthorizationURL: "\($out)/authorize", authOpenIDTokenURL: "\($in)/token",
       authOpenIDUserInfoURL: "\($in)/userinfo", authOpenIDJwksURL: "\($in)/jwks",
       authOpenIDClientID: "spokenshelf", authOpenIDClientSecret: "spokenshelf-test", authOpenIDAutoRegister: true,
-      authOpenIDSubfolderForRedirectURLs: ""}')" >/dev/null
+      authOpenIDSubfolderForRedirectURLs: "", authOpenIDMobileRedirectURIs: ["spokenshelf://oauth"]}')" >/dev/null
   # Signing in fetches the provider's keys, so it must be answering.
   until curl -fsS "$URL_SSO/.well-known/openid-configuration" >/dev/null 2>&1; do
     [ $SECONDS -lt $deadline ] || { echo "No sign-on provider answered at $URL_SSO" >&2; exit 1; }

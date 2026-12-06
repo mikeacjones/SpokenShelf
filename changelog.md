@@ -6,6 +6,10 @@ title: SpokenShelf Changelog
 
 All notable user-facing changes to SpokenShelf.
 
+## 1.2.2 — 6 December 2026
+
+- **OpenID Connect (OIDC):** Switched the mobile sign-in redirect URI to `spokenshelf://oauth`. Server administrators using OIDC should add `spokenshelf://oauth` to their server's Allowed Mobile Redirect URIs.
+
 ## 1.2.1 — 6 December 2026
 
 - **Bug fixes:** Moved audio session setup and teardown off the main thread to prevent playback and pause hangs.

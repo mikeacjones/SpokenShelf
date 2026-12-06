@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest an improvement or new feature for SpokenShelf
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion! Please search existing issues first to see if someone has already requested it.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe how you listen and what's missing or frustrating today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested solution
+      description: How would you like this to work in SpokenShelf?
+    validations:
+      required: false
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where does this apply?
+      multiple: true
+      options:
+        - iPhone
+        - Apple Watch
+        - CarPlay
+        - Widgets / Shortcuts
+    validations:
+      required: false

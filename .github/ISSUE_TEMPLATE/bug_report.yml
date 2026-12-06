@@ -1,0 +1,64 @@
+name: Bug report
+description: Report something that isn't working in SpokenShelf
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please search existing issues first in case it's already reported, and check the [Support & FAQ](https://mikeacjones.github.io/SpokenShelf/support.html).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce the problem?
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. See ...
+    validations:
+      required: false
+
+  - type: input
+    id: app-version
+    attributes:
+      label: SpokenShelf version
+      description: Found in Settings > About.
+      placeholder: e.g. 1.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: Device and OS version
+      description: iPhone (and Apple Watch / CarPlay, if relevant) model and OS version.
+      placeholder: e.g. iPhone 17 Pro, iOS 26.2
+    validations:
+      required: true
+
+  - type: input
+    id: server-version
+    attributes:
+      label: Audiobookshelf server version
+      description: Version of your Audiobookshelf server (or "Demo Library" if not connected to a server).
+      placeholder: e.g. 2.26.0
+    validations:
+      required: false
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics or screenshots (optional)
+      description: |
+        For sync or download issues, you can export a diagnostics file in SpokenShelf under Settings (it contains no tokens, addresses, or usernames) and drag-and-drop it here.
+    validations:
+      required: false

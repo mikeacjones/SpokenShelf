@@ -1,0 +1,57 @@
+# SpokenShelf
+
+**Your self-hosted audiobooks.**
+
+SpokenShelf is an iPhone, Apple Watch, and CarPlay audiobook player for [Audiobookshelf](https://www.audiobookshelf.org/), the free, open-source self-hosted audiobook server. It is for people who run an Audiobookshelf server or have an account on one; it does not sell or supply books.
+
+> SpokenShelf is an independent app and is not affiliated with the Audiobookshelf project.
+
+- [Support & FAQ](support.md)
+- [Report a bug or request a feature](https://github.com/mikeacjones/SpokenShelf/issues)
+- [Privacy Policy](privacy.md)
+- [Changelog](changelog.md)
+- [Licences & Credits](licenses.md)
+
+## Features
+
+- **Offline-first library:** Your library is kept on your iPhone so the app opens to your books without waiting for the network. Books you start download automatically (and optionally the next book in a series), with pause, resume, and cancel. Listening progress is saved on the device first and synced to your server when it can be reached.
+- **Forgiving player:** Every jump of more than a minute—from a scrub, a chapter skip, or a stray headphone press—can be undone with one tap. Includes per-book playback speed (0.5× to 3×), voice boost, a fading sleep timer (time or chapters), bookmarks with notes and on-device passage transcription, Player Lock, and configurable lock-screen and headphone controls.
+- **Apple Watch:** Control the iPhone's player from your wrist, or download books and playlists directly to the watch and listen without the phone. Includes speed, sleep timer, headphone controls, and a watch widget.
+- **CarPlay:** Carry on with the book you were listening to, play your downloads, and browse your lists, series, and authors, with speed, bookmarks, and chapters on Now Playing.
+- **Organised library:** Browse books, series (in order), authors, collections, playlists, genres, and tags; filter by multiple genres and tags at once; manage an Up Next queue; and search on-device first.
+- **Make it yours:** Light or dark appearance, thirty colour themes, nine typefaces, and cover or list layouts. Settings stay in sync across your devices through your own iCloud account (optional).
+- **Flexible server setup:** Multiple accounts across one or more servers, single sign-on (OpenID), custom request headers for reverse proxies, and an optional local network address.
+- **System integration:** iPhone and Apple Watch widgets, Control Center controls, Shortcuts actions, and optional Spotlight indexing.
+- **Private by design:** No ads, no analytics, no tracking, no third-party SDKs, and no account other than the one on your server. A built-in demo library of public-domain audiobooks lets you try the app without a server.
+
+## Requirements
+
+- **iPhone:** iOS 26.1 or later
+- **Apple Watch (optional):** watchOS 26.1 or later
+- **Server:** [Audiobookshelf](https://www.audiobookshelf.org/) 2.26.0 or later recommended (older servers work with legacy sign-in), or try the built-in demo library with no server.
+
+## Screenshots
+
+### iPhone
+
+| Home | Player | Downloads |
+| :---: | :---: | :---: |
+| ![Home](screenshots/iPhone-18-Pro-01-Home.png) | ![Player](screenshots/iPhone-18-Pro-02-Player.png) | ![Downloads](screenshots/iPhone-18-Pro-03-Downloads.png) |
+
+| Library | Genres & Tags | Series |
+| :---: | :---: | :---: |
+| ![Library](screenshots/iPhone-18-Pro-04-Library.png) | ![Genres](screenshots/iPhone-18-Pro-05-Genres.png) | ![Series](screenshots/iPhone-18-Pro-06-Series.png) |
+
+| Playlists | Bookmarks | Appearance |
+| :---: | :---: | :---: |
+| ![Playlists](screenshots/iPhone-18-Pro-07-Playlist.png) | ![Bookmarks](screenshots/iPhone-18-Pro-08-Bookmarks.png) | ![Appearance](screenshots/iPhone-18-Pro-09-Appearance.png) |
+
+### Apple Watch
+
+| Now Playing | On This Watch | Shelf | Chapters |
+| :---: | :---: | :---: | :---: |
+| ![Watch Now Playing](screenshots/Apple-Watch-01-NowPlaying.png) | ![Watch On This Watch](screenshots/Apple-Watch-02-OnThisWatch.png) | ![Watch Shelf](screenshots/Apple-Watch-03-Shelf.png) | ![Watch Chapters](screenshots/Apple-Watch-04-Chapters.png) |
+
+## Support
+
+Have a question, bug report, or feature idea? Check the [Support & FAQ](support.md) page first, or open an issue on the [SpokenShelf issue tracker](https://github.com/mikeacjones/SpokenShelf/issues).

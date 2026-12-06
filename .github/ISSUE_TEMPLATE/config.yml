@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Support & FAQ
+    url: https://mikeacjones.github.io/SpokenShelf/support.html
+    about: Common questions about connecting, offline listening, and Apple Watch.
+  - name: Privacy Policy
+    url: https://mikeacjones.github.io/SpokenShelf/privacy.html
+    about: How SpokenShelf handles your data (the short version: it collects none).

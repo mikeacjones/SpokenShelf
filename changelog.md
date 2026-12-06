@@ -1,0 +1,56 @@
+---
+title: SpokenShelf Changelog
+---
+
+# Changelog
+
+All notable user-facing changes to SpokenShelf.
+
+## 1.2.0 — 4 December 2026
+
+- **CarPlay:** Carry on with the book you were listening to, play your downloads, and browse your lists, series, and authors. Now Playing has speed, bookmarks, and chapters.
+- **Genres and tags:** A book's page shows them, a tap lists their books, and Search finds books by them. Narrow the Library to several genres and tags at once. Accounts allowed to edit books can change a book's tags.
+- **Apple Watch:** Download a book to the watch from its page, or add books and lists in Settings > Apple Watch. Covers show which books are on the watch. Playing on the watch alone now has speed, a sleep timer, and headphone controls.
+- **Settings & Storage:** Settings opens on a short overview with a page for each group. In Storage, select several downloads and delete them together.
+- **Bookmarks:** Transcribing a note in a book that isn't downloaded downloads it and fills in the note when the download finishes.
+- **Fixes:**
+  - Single sign-on (OpenID) now completes reliably.
+  - Your place in a book no longer moves back after listening on another device, on a slow connection, or with a device clock that is off.
+  - A stream the server dropped starts again automatically.
+  - A server that answers every request with a server error (such as one down behind a reverse proxy) now shows as out of reach.
+  - Downloads no longer take more room than their size, and watch storage uses the same units as iPhone Storage.
+
+## 1.1.2 — 1 December 2026
+
+- Check for the paired Apple Watch again each time the app returns to the foreground.
+
+## 1.1.1 — 1 December 2026
+
+- Apply the active theme to playlist rows, and indicate clearly when the paired Apple Watch does not have SpokenShelf installed.
+
+## 1.1.0 — 1 December 2026
+
+> Note for upgraders from 1.0: sign in again and re-download books; listening progress already on your server is kept.
+
+- **Apple Watch:** Control the iPhone's player from your wrist, or download books to the watch and listen with the phone left behind. Send books from the iPhone, keep a playlist on the watch, and check the current book from the watch widget.
+- **Playlists and collections:** Create and edit playlists and collections in the app, including while offline.
+- **Bookmarks:** Dedicated bookmarks screen with on-device passage transcription for bookmark notes.
+- **Multiple accounts:** Sign in to several accounts, on one server or many.
+- **Live updates:** Listening done on another device, new books, and changed lists appear while the app is open.
+- **Downloads:** Book covers show download progress filling in, and Home lists downloads under way with pause, resume, and cancel.
+- **Sleep timer:** Stop after several chapters, with a chime and a short rewind.
+- **Appearance & layout:** Thirty colour themes, nine typefaces, larger covers on Home, and a list view option wherever books are shown.
+- **iCloud settings sync:** Keep settings, themes, and per-book speed and voice boost in sync across your devices through your own iCloud account (can be turned off in Settings).
+
+## 1.0.0 — 28 November 2026
+
+Initial release of SpokenShelf.
+
+- Opens instantly to a locally cached library and resumes with one tap.
+- Automatic background downloads for offline listening, with offline progress syncing.
+- One-tap undo for any jump of more than a minute.
+- Full control over lock-screen and headphone buttons, plus Player Lock.
+- Sleep timer, bookmarks, Up Next queue, per-book speed, and voice boost.
+- Twenty colour themes in light and dark, six typefaces, and a customisable Home screen.
+- Siri and Shortcuts actions, Home Screen widget, and Control Center controls.
+- Built-in public-domain demo library to try the app without a server.

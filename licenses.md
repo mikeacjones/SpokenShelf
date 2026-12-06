@@ -4,7 +4,7 @@ title: SpokenShelf Licences & Credits
 
 # Licences & Credits
 
-Copyright © 2026 Michael Jones. All rights reserved.
+SpokenShelf's source code is released under the [MIT License](https://github.com/mikeacjones/SpokenShelf/blob/main/LICENSE) (Copyright © 2026 Michael Jones).
 
 SpokenShelf uses no third-party code or SDKs. Audiobookshelf is a separate open-source project; SpokenShelf is an independent client and is not affiliated with the Audiobookshelf project.
 

@@ -1,3 +1,16 @@
-# GitHub Pages (Jekyll) settings for the public SpokenShelf site.
+# GitHub Pages (Jekyll) settings for the SpokenShelf site.
 title: SpokenShelf
 description: Your self-hosted audiobooks
+exclude:
+  - LICENSE
+  - project.yml
+  - ShelfCore/
+  - SpokenShelf/
+  - SpokenShelf.xcodeproj/
+  - SpokenShelfTests/
+  - SpokenShelfUITests/
+  - SpokenShelfWatch/
+  - SpokenShelfWatchUITests/
+  - SpokenShelfWatchWidgets/
+  - SpokenShelfWidgets/
+  - scripts/

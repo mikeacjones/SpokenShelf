@@ -1,0 +1,260 @@
+{
+  "user": { "id": "usr-demo-reader", "username": "demo", "createdAt": "2025-05-01T09:00:00Z" },
+  "libraries": [
+    { "id": "lib-demo-books", "name": "Classics", "mediaType": "book", "icon": "audiobookshelf", "displayOrder": 1, "createdAt": "2025-05-01T09:00:00Z" },
+    { "id": "lib-demo-podcasts", "name": "Podcasts", "mediaType": "podcast", "icon": "podcast", "displayOrder": 2, "createdAt": "2025-05-01T09:05:00Z" }
+  ],
+  "audio": {
+    "pride": { "resource": "demo-audio-pride-and-prejudice", "ext": "m4a", "duration": 224.856, "title": "Pride and Prejudice, opening of chapters 1-3" }
+  },
+  "books": [
+    {
+      "id": "li-pride-and-prejudice", "tags": ["Book Club", "Favourites", "Re-read", "Comfort Listen", "School Reading", "Road Trip", "Witty", "Regency", "Gift Ideas"], "title": "Pride and Prejudice", "authors": ["Jane Austen"], "narrators": ["Chris Goringe", "LibriVox Volunteers"],
+      "genres": ["Romance", "Classics"], "year": "1813", "publisher": "LibriVox", "addedAt": "2025-06-02T18:30:00Z", "audio": ["pride"],
+      "chapters": ["Chapter 1", "Chapter 2", "Chapter 3"],
+      "description": "<p>The five Bennet sisters face a world that measures them by their marriages. Elizabeth, the sharpest of them, takes an instant dislike to the proud Mr. Darcy.</p><p>A comedy of manners about first impressions and how wrong they can be.</p>"
+    },
+    {
+      "id": "li-emma", "tags": ["Book Club", "To Listen"], "title": "Emma", "authors": ["Jane Austen"], "narrators": ["Hearthside Reader"],
+      "genres": ["Romance", "Classics"], "year": "1815", "publisher": "LibriVox", "addedAt": "2025-07-19T08:10:00Z", "audio": ["pride"],
+      "description": "Handsome, clever and rich, Emma Woodhouse is sure she knows best whom her friends should marry. Her matchmaking goes wrong in ways she never sees coming."
+    },
+    {
+      "id": "li-sense-and-sensibility", "title": "Sense and Sensibility", "authors": ["Jane Austen"], "narrators": ["LibriVox Volunteers"],
+      "genres": ["Romance", "Classics"], "year": "1811", "publisher": "LibriVox", "addedAt": "2025-08-11T20:45:00Z", "audio": ["pride"],
+      "description": "Two sisters, one ruled by her head and one by her heart, lose their home and have to make their way with very little money and a great deal of feeling."
+    },
+    {
+      "id": "li-persuasion", "title": "Persuasion", "authors": ["Jane Austen"], "narrators": ["Quiet Lamp Readings"],
+      "genres": ["Romance", "Classics"], "year": "1817", "publisher": "LibriVox", "addedAt": "2026-02-03T12:00:00Z", "audio": ["pride"],
+      "description": "Eight years after she was talked out of marrying a young naval officer, Anne Elliot meets him again, now a captain with a fortune and a long memory."
+    },
+    {
+      "id": "li-a-study-in-scarlet", "title": "A Study in Scarlet", "authors": ["Arthur Conan Doyle"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Sherlock Holmes", "sequence": "1" }],
+      "genres": ["Mystery", "Classics"], "year": "1887", "publisher": "LibriVox", "addedAt": "2025-06-14T21:00:00Z", "audio": ["pride"],
+      "description": "A doctor back from the war takes rooms in Baker Street with a strange young man who seems to know everything about everyone. Then a body turns up in an empty house."
+    },
+    {
+      "id": "li-the-sign-of-the-four", "title": "The Sign of the Four", "authors": ["Arthur Conan Doyle"], "narrators": ["Northwind Narrator"],
+      "series": [{ "name": "Sherlock Holmes", "sequence": "2" }],
+      "genres": ["Mystery", "Classics"], "year": "1890", "publisher": "LibriVox", "addedAt": "2025-06-15T09:20:00Z", "audio": ["pride"],
+      "description": "A young woman has received a single pearl in the post every year since her father vanished. This year the letter asks her to come to a meeting, and to bring two friends."
+    },
+    {
+      "id": "li-the-adventures-of-sherlock-holmes", "title": "The Adventures of Sherlock Holmes", "authors": ["Arthur Conan Doyle"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Sherlock Holmes", "sequence": "3" }],
+      "genres": ["Mystery", "Short Stories"], "year": "1892", "publisher": "LibriVox", "addedAt": "2026-10-30T19:05:00Z", "audio": ["pride", "pride"],
+      "chapters": ["A Scandal in Bohemia: I", "A Scandal in Bohemia: II", "A Scandal in Bohemia: III"],
+      "description": "<p>Twelve cases from the files of Dr. Watson, beginning with <i>A Scandal in Bohemia</i>, in which Holmes meets the one woman who outwits him.</p>"
+    },
+    {
+      "id": "li-the-memoirs-of-sherlock-holmes", "title": "The Memoirs of Sherlock Holmes", "authors": ["Arthur Conan Doyle"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Sherlock Holmes", "sequence": "4" }],
+      "genres": ["Mystery", "Short Stories"], "year": "1894", "publisher": "LibriVox", "addedAt": "2025-09-02T07:40:00Z", "audio": ["pride"],
+      "description": "More cases from Baker Street, ending at the Reichenbach Falls with the meeting Holmes has been dreading."
+    },
+    {
+      "id": "li-the-hound-of-the-baskervilles", "tags": ["Road Trip", "To Listen"], "title": "The Hound of the Baskervilles", "authors": ["Arthur Conan Doyle"], "narrators": ["Northwind Narrator"],
+      "series": [{ "name": "Sherlock Holmes", "sequence": "5" }],
+      "genres": ["Mystery", "Classics"], "year": "1902", "publisher": "LibriVox", "addedAt": "2026-11-18T16:00:00Z", "audio": ["pride"],
+      "description": "The heir to a Devon estate arrives to find a family legend about a spectral hound, a moor full of mist, and footprints that should not be there."
+    },
+    {
+      "id": "li-the-return-of-sherlock-holmes", "title": "The Return of Sherlock Holmes", "authors": ["Arthur Conan Doyle"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Sherlock Holmes", "sequence": "6" }],
+      "genres": ["Mystery", "Short Stories"], "year": "1905", "publisher": "LibriVox", "addedAt": "2026-11-19T10:15:00Z", "audio": ["pride"],
+      "description": "Three years after Watson mourned him, Holmes walks back into his life, and a new run of cases begins."
+    },
+    {
+      "id": "li-journey-to-the-center-of-the-earth", "title": "Journey to the Center of the Earth", "authors": ["Jules Verne"], "narrators": ["Quiet Lamp Readings"],
+      "series": [{ "name": "Voyages Extraordinaires", "sequence": "3" }],
+      "genres": ["Adventure", "Science Fiction"], "year": "1864", "publisher": "LibriVox", "addedAt": "2025-10-05T13:30:00Z", "audio": ["pride"],
+      "description": "A coded note in an old manuscript sends a professor, his nephew and an Icelandic guide down an extinct volcano and into a world below."
+    },
+    {
+      "id": "li-twenty-thousand-leagues-under-the-sea", "title": "Twenty Thousand Leagues Under the Sea", "authors": ["Jules Verne"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Voyages Extraordinaires", "sequence": "6" }],
+      "genres": ["Adventure", "Science Fiction"], "year": "1870", "publisher": "LibriVox", "addedAt": "2025-10-06T13:30:00Z", "audio": ["pride"],
+      "description": "Hunting a sea monster, a naturalist and his companions are taken aboard the Nautilus, the submarine of the mysterious Captain Nemo."
+    },
+    {
+      "id": "li-around-the-world-in-eighty-days", "tags": ["Road Trip", "Kids"], "title": "Around the World in Eighty Days", "authors": ["Jules Verne"], "narrators": ["Hearthside Reader"],
+      "series": [{ "name": "Voyages Extraordinaires", "sequence": "11" }],
+      "genres": ["Adventure", "Classics"], "year": "1873", "publisher": "LibriVox", "addedAt": "2026-04-22T17:45:00Z", "audio": ["pride"],
+      "description": "Phileas Fogg bets his fortune that he can circle the globe in eighty days, and sets off that evening with his new valet and a detective close behind."
+    },
+    {
+      "id": "li-the-time-machine", "title": "The Time Machine", "authors": ["H. G. Wells"], "narrators": ["Northwind Narrator"],
+      "genres": ["Science Fiction", "Classics"], "year": "1895", "publisher": "LibriVox", "addedAt": "2025-11-11T22:00:00Z", "audio": ["pride"],
+      "description": "A Victorian inventor travels to the year 802,701 and finds humanity divided into two strange races."
+    },
+    {
+      "id": "li-the-war-of-the-worlds", "title": "The War of the Worlds", "authors": ["H. G. Wells"], "narrators": ["LibriVox Volunteers"],
+      "genres": ["Science Fiction", "Classics"], "year": "1898", "publisher": "LibriVox", "addedAt": "2025-11-12T22:00:00Z", "audio": ["pride"],
+      "description": "Cylinders fall on the English countryside, and what climbs out of them is not friendly."
+    },
+    {
+      "id": "li-the-invisible-man", "title": "The Invisible Man", "authors": ["H. G. Wells"], "narrators": ["Quiet Lamp Readings"],
+      "genres": ["Science Fiction", "Horror"], "year": "1897", "publisher": "LibriVox", "addedAt": "2026-05-30T11:20:00Z", "audio": ["pride"],
+      "description": "A bandaged stranger takes a room at a village inn in midwinter and refuses to show his face. He has good reason."
+    },
+    {
+      "id": "li-the-adventures-of-tom-sawyer", "tags": ["Kids", "School Reading"], "title": "The Adventures of Tom Sawyer", "authors": ["Mark Twain"], "narrators": ["Hearthside Reader"],
+      "genres": ["Adventure", "Classics"], "year": "1876", "publisher": "LibriVox", "addedAt": "2025-07-04T15:00:00Z", "audio": ["pride"],
+      "description": "A boy on the Mississippi whitewashes a fence, runs away to an island, and sees something in a graveyard at midnight that he cannot unsee."
+    },
+    {
+      "id": "li-adventures-of-huckleberry-finn", "title": "Adventures of Huckleberry Finn", "authors": ["Mark Twain"], "narrators": ["LibriVox Volunteers"],
+      "genres": ["Adventure", "Classics"], "year": "1884", "publisher": "LibriVox", "addedAt": "2025-07-05T15:00:00Z", "audio": ["pride"],
+      "description": "Huck fakes his own death and heads down the river on a raft with Jim, a man escaping slavery, in one of the great American journeys."
+    },
+    {
+      "id": "li-a-connecticut-yankee-in-king-arthurs-court", "title": "A Connecticut Yankee in King Arthur's Court", "authors": ["Mark Twain"], "narrators": ["Northwind Narrator"],
+      "genres": ["Humor", "Science Fiction"], "year": "1889", "publisher": "LibriVox", "addedAt": "2026-06-18T09:00:00Z", "audio": ["pride"],
+      "description": "A factory superintendent from Hartford is knocked out and wakes up in Camelot, where he sets about modernising the place."
+    },
+    {
+      "id": "li-little-women", "tags": ["Christmas", "Family", "Book Club"], "title": "Little Women", "authors": ["Louisa May Alcott"], "narrators": ["Quiet Lamp Readings"],
+      "series": [{ "name": "Little Women", "sequence": "1" }],
+      "genres": ["Family", "Classics"], "year": "1868", "publisher": "LibriVox", "addedAt": "2025-12-01T19:30:00Z", "audio": ["pride"],
+      "description": "Meg, Jo, Beth and Amy March grow up in New England while their father is away at war."
+    },
+    {
+      "id": "li-little-men", "title": "Little Men", "authors": ["Louisa May Alcott"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Little Women", "sequence": "2" }],
+      "genres": ["Family", "Classics"], "year": "1871", "publisher": "LibriVox", "addedAt": "2025-12-02T19:30:00Z", "audio": ["pride"],
+      "description": "Jo and her husband run a lively school at Plumfield for a dozen boys who need a home as much as an education."
+    },
+    {
+      "id": "li-jos-boys", "title": "Jo's Boys", "authors": ["Louisa May Alcott"], "narrators": ["Hearthside Reader"],
+      "series": [{ "name": "Little Women", "sequence": "3" }],
+      "genres": ["Family", "Classics"], "year": "1886", "publisher": "LibriVox", "addedAt": "2025-12-03T19:30:00Z", "audio": ["pride"],
+      "description": "Ten years on, the Plumfield boys are grown and scattered, and Jo watches each of them find, or lose, his way."
+    },
+    {
+      "id": "li-the-wonderful-wizard-of-oz", "tags": ["Kids", "Bedtime", "Road Trip"], "title": "The Wonderful Wizard of Oz", "authors": ["L. Frank Baum"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Oz", "sequence": "1" }],
+      "genres": ["Fantasy", "Children"], "year": "1900", "publisher": "LibriVox", "addedAt": "2025-08-20T10:00:00Z", "audio": ["pride"],
+      "description": "A cyclone carries Dorothy and her dog Toto from Kansas to a strange land, where she sets off along a yellow brick road to find a way home."
+    },
+    {
+      "id": "li-the-marvelous-land-of-oz", "title": "The Marvelous Land of Oz", "authors": ["L. Frank Baum"], "narrators": ["Northwind Narrator"],
+      "series": [{ "name": "Oz", "sequence": "2" }],
+      "genres": ["Fantasy", "Children"], "year": "1904", "publisher": "LibriVox", "addedAt": "2025-08-21T10:00:00Z", "audio": ["pride"],
+      "description": "Young Tip escapes his guardian with a pumpkin-headed man he brought to life, and lands in the middle of a revolution in the Emerald City."
+    },
+    {
+      "id": "li-the-woggle-bug-book", "title": "The Woggle-Bug Book", "authors": ["L. Frank Baum"], "narrators": ["Hearthside Reader"],
+      "series": [{ "name": "Oz", "sequence": "2.5" }],
+      "genres": ["Fantasy", "Children"], "year": "1905", "publisher": "LibriVox", "addedAt": "2026-09-09T14:10:00Z", "audio": ["pride"],
+      "description": "A short comic side trip: the Woggle-Bug visits an American city and falls hopelessly in love with a checked dress."
+    },
+    {
+      "id": "li-ozma-of-oz", "title": "Ozma of Oz", "authors": ["L. Frank Baum"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Oz", "sequence": "3" }],
+      "genres": ["Fantasy", "Children"], "year": "1907", "publisher": "LibriVox", "addedAt": "2025-08-22T10:00:00Z", "audio": ["pride"],
+      "description": "Washed overboard with a talking hen, Dorothy reaches the land of Ev and helps Ozma rescue a royal family from the Nome King."
+    },
+    {
+      "id": "li-a-princess-of-mars", "title": "A Princess of Mars", "authors": ["Edgar Rice Burroughs"], "narrators": ["Northwind Narrator"],
+      "series": [{ "name": "Barsoom", "sequence": "1" }],
+      "genres": ["Science Fiction", "Adventure"], "year": "1912", "publisher": "LibriVox", "addedAt": "2026-01-10T20:00:00Z", "audio": ["pride"],
+      "description": "A Civil War veteran falls asleep in an Arizona cave and wakes on Mars, where the low gravity makes him the strongest man on the planet."
+    },
+    {
+      "id": "li-the-gods-of-mars", "title": "The Gods of Mars", "authors": ["Edgar Rice Burroughs"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Barsoom", "sequence": "2" }],
+      "genres": ["Science Fiction", "Adventure"], "year": "1914", "publisher": "LibriVox", "addedAt": "2026-01-11T20:00:00Z", "audio": ["pride"],
+      "description": "John Carter returns to Barsoom and lands in the valley the Martians believe is paradise. It is not."
+    },
+    {
+      "id": "li-the-warlord-of-mars", "title": "The Warlord of Mars", "authors": ["Edgar Rice Burroughs"], "narrators": ["Quiet Lamp Readings"],
+      "series": [{ "name": "Barsoom", "sequence": "3" }],
+      "genres": ["Science Fiction", "Adventure"], "year": "1919", "publisher": "LibriVox", "addedAt": "2026-01-12T20:00:00Z", "audio": ["pride"],
+      "description": "Carter chases the kidnappers of his wife from the south pole of Mars to the frozen north."
+    },
+    {
+      "id": "li-the-mysterious-affair-at-styles", "title": "The Mysterious Affair at Styles", "authors": ["Agatha Christie"], "narrators": ["Hearthside Reader"],
+      "series": [{ "name": "Hercule Poirot", "sequence": "1" }],
+      "genres": ["Mystery"], "year": "1920", "publisher": "LibriVox", "addedAt": "2026-03-03T18:00:00Z", "audio": ["pride"],
+      "description": "The wealthy mistress of an Essex country house is poisoned, and a retired Belgian detective living in the village is asked to help."
+    },
+    {
+      "id": "li-the-murder-on-the-links", "title": "The Murder on the Links", "authors": ["Agatha Christie"], "narrators": ["LibriVox Volunteers"],
+      "series": [{ "name": "Hercule Poirot", "sequence": "2" }],
+      "genres": ["Mystery"], "year": "1923", "publisher": "LibriVox", "addedAt": "2026-03-04T18:00:00Z", "audio": ["pride"],
+      "description": "Poirot answers an urgent letter from a man in France, and arrives to find him dead in an open grave on a golf course."
+    },
+    {
+      "id": "li-the-secret-adversary", "title": "The Secret Adversary", "authors": ["Agatha Christie"], "narrators": ["Northwind Narrator"],
+      "series": [{ "name": "Tommy and Tuppence", "sequence": "1" }],
+      "genres": ["Mystery", "Thriller"], "year": "1922", "publisher": "LibriVox", "addedAt": "2026-07-27T08:30:00Z", "audio": ["pride"],
+      "description": "Two broke young friends advertise themselves as adventurers for hire and are drawn at once into a hunt for papers lost on the Lusitania."
+    },
+    {
+      "id": "li-a-christmas-carol", "tags": ["Christmas", "Kids", "Family", "Short", "Bedtime", "Favourites", "Re-read"], "title": "A Christmas Carol", "authors": ["Charles Dickens"], "narrators": ["Quiet Lamp Readings"],
+      "genres": ["Classics", "Holiday"], "year": "1843", "publisher": "LibriVox", "addedAt": "2026-11-21T07:00:00Z", "audio": ["pride"],
+      "description": "On Christmas Eve, the miser Ebenezer Scrooge is visited by the ghost of his old partner and three spirits who show him his life."
+    },
+    {
+      "id": "li-great-expectations", "title": "Great Expectations", "authors": ["Charles Dickens"], "narrators": ["LibriVox Volunteers"],
+      "genres": ["Classics"], "year": "1861", "publisher": "LibriVox", "addedAt": "2025-09-25T21:15:00Z", "audio": ["pride"],
+      "description": "An orphan who once helped an escaped convict on the marshes is told he has a secret benefactor and will become a gentleman."
+    },
+    {
+      "id": "li-a-tale-of-two-cities", "title": "A Tale of Two Cities", "authors": ["Charles Dickens"], "narrators": ["Hearthside Reader"],
+      "genres": ["Classics", "Historical Fiction"], "year": "1859", "publisher": "LibriVox", "addedAt": "2025-09-26T21:15:00Z", "audio": ["pride"],
+      "description": "London and Paris before and during the Revolution, and a man who finds a way to make his wasted life mean something."
+    },
+    {
+      "id": "li-les-miserables", "title": "Les Misérables", "subtitle": "Volume 1: Fantine", "authors": ["Victor Hugo"], "narrators": ["LibriVox Volunteers"],
+      "genres": ["Classics", "Historical Fiction"], "year": "1862", "publisher": "LibriVox", "addedAt": "2026-08-14T12:40:00Z", "audio": ["pride"],
+      "description": "Released after nineteen years in prison for stealing bread, Jean Valjean is shown mercy by a bishop and resolves to become an honest man."
+    },
+    {
+      "id": "li-emile", "title": "Émile, or On Education", "authors": ["Jean-Jacques Rousseau"], "narrators": ["Quiet Lamp Readings"],
+      "genres": [], "year": "1762", "publisher": "LibriVox", "addedAt": "2026-10-02T09:30:00Z", "audio": ["pride"],
+      "description": "Part novel and part treatise, the story of an imagined pupil raised according to nature, which shaped how Europe thought about childhood."
+    },
+    {
+      "id": "li-frankenstein", "tags": ["Book Club", "School Reading"], "title": "Frankenstein", "subtitle": "or, The Modern Prometheus", "authors": ["Mary Wollstonecraft Shelley"], "narrators": ["Northwind Narrator"],
+      "genres": ["Horror", "Science Fiction"], "year": "1818", "publisher": "LibriVox", "addedAt": "2025-10-31T23:00:00Z", "audio": ["pride"],
+      "description": "A young scientist builds a living being from dead matter, then abandons it, and spends the rest of his life paying for that choice."
+    },
+    {
+      "id": "li-dracula", "tags": ["To Listen"], "title": "Dracula", "authors": ["Bram Stoker"], "narrators": ["LibriVox Volunteers", "Hearthside Reader", "Lantern Lane Reader", "Harbour Reader", "Juniper Hill Reader", "Quillfeather Reader", "Emberside Reader", "Marlowe Street Reader", "Fennel Court Reader"],
+      "genres": ["Horror", "Classics"], "year": "1897", "publisher": "LibriVox", "addedAt": "2025-10-30T23:00:00Z", "audio": ["pride"],
+      "description": "Told in letters and diaries: a young solicitor travels to Transylvania on business, and the count he visits follows him back to England."
+    },
+    {
+      "id": "li-treasure-island", "tags": ["Kids", "Road Trip"], "title": "Treasure Island", "authors": ["Robert Louis Stevenson"], "narrators": ["Hearthside Reader"],
+      "genres": ["Adventure", "Children"], "year": "1883", "publisher": "LibriVox", "addedAt": "2026-05-05T16:25:00Z", "audio": ["pride"],
+      "description": "Young Jim Hawkins finds a pirate's map in a dead man's sea chest and sails for the island it shows, with a one-legged cook who is not what he seems."
+    }
+  ],
+  "collections": [
+    {
+      "id": "col-rainy-day-mysteries", "libraryId": "lib-demo-books", "name": "Rainy Day Mysteries",
+      "description": "Detectives, locked rooms and fog, for an afternoon indoors.",
+      "createdAt": "2026-03-05T10:00:00Z",
+      "books": ["li-the-hound-of-the-baskervilles", "li-the-mysterious-affair-at-styles", "li-the-murder-on-the-links", "li-the-secret-adversary", "li-a-study-in-scarlet"]
+    },
+    {
+      "id": "col-grand-voyages", "libraryId": "lib-demo-books", "name": "Grand Voyages",
+      "description": "Submarines, balloons, rafts and spaceships.",
+      "createdAt": "2026-05-06T10:00:00Z",
+      "books": ["li-around-the-world-in-eighty-days", "li-twenty-thousand-leagues-under-the-sea", "li-journey-to-the-center-of-the-earth", "li-treasure-island", "li-a-princess-of-mars", "li-adventures-of-huckleberry-finn"]
+    }
+  ],
+  "progress": [
+    { "libraryItemId": "li-pride-and-prejudice", "currentTime": 96.5, "isFinished": false, "startedAt": "2026-11-20T21:00:00Z", "lastUpdate": "2026-11-26T22:15:00Z" },
+    { "libraryItemId": "li-the-adventures-of-sherlock-holmes", "currentTime": 152.0, "isFinished": false, "startedAt": "2026-11-01T08:00:00Z", "lastUpdate": "2026-11-25T07:45:00Z" },
+    { "libraryItemId": "li-a-study-in-scarlet", "currentTime": 0, "isFinished": true, "startedAt": "2026-09-01T20:00:00Z", "lastUpdate": "2026-09-14T21:30:00Z" },
+    { "libraryItemId": "li-the-wonderful-wizard-of-oz", "currentTime": 0, "isFinished": true, "startedAt": "2026-08-01T19:00:00Z", "lastUpdate": "2026-08-09T20:10:00Z" }
+  ],
+  "bookmarks": [
+    { "libraryItemId": "li-pride-and-prejudice", "title": "A truth universally acknowledged", "time": 32, "createdAt": "2026-11-20T21:05:00Z" },
+    { "libraryItemId": "li-the-adventures-of-sherlock-holmes", "title": "Holmes reads the letter", "time": 140, "createdAt": "2026-11-24T07:30:00Z" }
+  ]
+}

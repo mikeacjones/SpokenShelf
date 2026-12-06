@@ -6,6 +6,10 @@ title: SpokenShelf Changelog
 
 All notable user-facing changes to SpokenShelf.
 
+## 1.2.1 — 6 December 2026
+
+- **Bug fixes:** Moved audio session setup and teardown off the main thread to prevent playback and pause hangs.
+
 ## 1.2.0 — 4 December 2026
 
 - **CarPlay:** Carry on with the book you were listening to, play your downloads, and browse your lists, series, and authors. Now Playing has speed, bookmarks, and chapters.

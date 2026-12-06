@@ -47,7 +47,7 @@ struct LoginView: View {
                 } header: {
                     Text("Server")
                 } footer: {
-                    Text("Your AudiobookShelf server's address.")
+                    Text("Your Audiobookshelf server's address.")
                 }
                 Section {
                     // A plain row, not a DisclosureGroup: the whole row is

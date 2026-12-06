@@ -451,7 +451,7 @@ private struct LicencesView: View {
                 Text("""
                 The demo library's recordings are public-domain LibriVox recordings; its covers are generated. See Demo/SOURCES.md in the source repository.
 
-                AudiobookShelf is a separate open-source project; SpokenShelf is an independent client.
+                Audiobookshelf is a separate open-source project; SpokenShelf is an independent client.
                 """)
             }
             .padding()

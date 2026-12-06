@@ -161,6 +161,12 @@ final class ServerAddressTests: XCTestCase {
         XCTAssertFalse(challenge.contains("+"))
         XCTAssertNotEqual(verifier, challenge)
     }
+
+    @MainActor
+    func test_openIDUsesAppSpecificRedirectURI() {
+        XCTAssertEqual(OpenIDSignIn.redirectURI, "spokenshelf://oauth")
+        XCTAssertEqual(OpenIDSignIn.callbackScheme, "spokenshelf")
+    }
 }
 
 /// The sign-in screen's connection test, against a server that answers

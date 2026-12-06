@@ -1,0 +1,298 @@
+name: SpokenShelf
+options:
+  bundleIdPrefix: tv.cruzjones
+  deploymentTarget:
+    iOS: "26.1"
+    watchOS: "26.1"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  generateEmptyDirectories: false
+  xcodeVersion: "27.0"
+packages:
+  # The core shared with the watch app. A local package, so it builds for
+  # iOS and watchOS from one set of sources.
+  ShelfCore:
+    path: ShelfCore
+settings:
+  base:
+    SWIFT_VERSION: "6"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: WN5AK2E86G
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_APPROACHABLE_CONCURRENCY: NO
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+  configs:
+    Release:
+      # For size. The app's own code is screens and bookkeeping, not
+      # tight loops; measured on the 2026-11 build this took 13% off the
+      # iPhone executable and 17% off the watch's.
+      SWIFT_OPTIMIZATION_LEVEL: -Osize
+targets:
+  SpokenShelf:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.1"
+    sources:
+      - path: SpokenShelf
+        # Notes for people reading the repository, not for the bundle.
+        excludes:
+          - "**/*.md"
+    info:
+      path: SpokenShelf/Info.plist
+      properties:
+        CFBundleDisplayName: SpokenShelf
+        LSApplicationCategoryType: public.app-category.books
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # The app only uses the system's HTTPS and Keychain, which are exempt
+        # from export compliance documentation. Declaring it here skips the
+        # question on every App Store submission.
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: ""
+        UIBackgroundModes:
+          - audio
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # Subsets of five open-source families; see SpokenShelf/Resources/Fonts.
+        UIAppFonts:
+          - Literata-Regular.ttf
+          - Literata-Medium.ttf
+          - Literata-SemiBold.ttf
+          - Literata-Bold.ttf
+          - AtkinsonHyperlegibleNext-Regular.ttf
+          - AtkinsonHyperlegibleNext-Medium.ttf
+          - AtkinsonHyperlegibleNext-SemiBold.ttf
+          - AtkinsonHyperlegibleNext-Bold.ttf
+          - Manrope-Regular.ttf
+          - Manrope-Medium.ttf
+          - Manrope-SemiBold.ttf
+          - Manrope-Bold.ttf
+          - JetBrainsMono-Regular.ttf
+          - JetBrainsMono-Medium.ttf
+          - JetBrainsMono-SemiBold.ttf
+          - JetBrainsMono-Bold.ttf
+          - IosevkaTerm-Regular.ttf
+          - IosevkaTerm-Medium.ttf
+          - IosevkaTerm-SemiBold.ttf
+          - IosevkaTerm-Bold.ttf
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        # CarPlay runs as its own scene; SwiftUI supplies the phone's
+        # window scene.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
+        NSMotionUsageDescription: "Shaking your phone near the end of a sleep timer adds more time."
+        # Home Screen quick actions (long-press the app icon): four is the
+        # most the system shows. Types match QuickAction in the app.
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: tv.cruzjones.spokenshelf.quick.resume
+            UIApplicationShortcutItemTitle: Resume
+            UIApplicationShortcutItemIconSymbolName: play.fill
+          - UIApplicationShortcutItemType: tv.cruzjones.spokenshelf.quick.search
+            UIApplicationShortcutItemTitle: Search
+            UIApplicationShortcutItemIconSymbolName: magnifyingglass
+          - UIApplicationShortcutItemType: tv.cruzjones.spokenshelf.quick.bookmarks
+            UIApplicationShortcutItemTitle: Bookmarks
+            UIApplicationShortcutItemIconSymbolName: bookmark
+          - UIApplicationShortcutItemType: tv.cruzjones.spokenshelf.quick.downloads
+            UIApplicationShortcutItemTitle: Downloads
+            UIApplicationShortcutItemIconSymbolName: arrow.down.circle
+    dependencies:
+      - package: ShelfCore
+      - target: SpokenShelfWidgets
+        embed: true
+      # The watch app ships inside the iPhone app.
+      - target: SpokenShelfWatch
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.cruzjones.spokenshelf
+        # The app group holds only the widget's snapshot.
+        CODE_SIGN_ENTITLEMENTS: SpokenShelf/SpokenShelf.entitlements
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  SpokenShelfWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "26.1"
+    sources:
+      - path: SpokenShelfWatch
+      # The iPhone's Now Playing publishers (in the app, not ShelfCore, for UIImage).
+      - path: SpokenShelf/Core/Player/NowPlayingController.swift
+      - path: SpokenShelf/Core/Player/NowPlayingFrameworkPublisher.swift
+      # The iPhone's download marks, for the watch's own downloads.
+      - path: SpokenShelf/Features/Components/DownloadBadge.swift
+    info:
+      path: SpokenShelfWatch/Info.plist
+      properties:
+        CFBundleDisplayName: SpokenShelf
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: tv.cruzjones.spokenshelf
+        ITSAppUsesNonExemptEncryption: false
+        # Books play with the screen off. On watchOS background audio is
+        # declared with the UIKit key; WKBackgroundModes is for workout,
+        # mindfulness and similar sessions, and App Store Connect rejects
+        # "audio" there (ITMS-90362).
+        UIBackgroundModes:
+          - audio
+        # As on the phone: the listener's own server, often plain HTTP on
+        # the home network.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    dependencies:
+      - package: ShelfCore
+      # The Smart Stack widget and complication.
+      - target: SpokenShelfWatchWidgets
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.cruzjones.spokenshelf.watchkitapp
+        # The app group holds only the widget's snapshot.
+        CODE_SIGN_ENTITLEMENTS: SpokenShelfWatch/SpokenShelfWatch.entitlements
+        # The project-wide settings above describe the iPhone targets.
+        SUPPORTED_PLATFORMS: "watchos watchsimulator"
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  SpokenShelfWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "26.1"
+    sources:
+      - path: SpokenShelfWatchWidgets
+      # The one type the widget shares with the watch app, compiled in.
+      # Linking the whole of ShelfCore for it made the widget 4.9 MB,
+      # all but 0.3 MB of it code the widget never runs.
+      - path: ShelfCore/Sources/ShelfCore/Watch/WatchWidgetSnapshot.swift
+    info:
+      path: SpokenShelfWatchWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: SpokenShelf
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.cruzjones.spokenshelf.watchkitapp.widgets
+        CODE_SIGN_ENTITLEMENTS: SpokenShelfWatchWidgets/SpokenShelfWatchWidgets.entitlements
+        SUPPORTED_PLATFORMS: "watchos watchsimulator"
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  SpokenShelfWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    deploymentTarget: "26.1"
+    sources:
+      - path: SpokenShelfWatchUITests
+    dependencies:
+      - target: SpokenShelfWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.cruzjones.spokenshelf.watchkitapp.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SUPPORTED_PLATFORMS: "watchos watchsimulator"
+        TARGETED_DEVICE_FAMILY: "4"
+        TEST_TARGET_NAME: SpokenShelfWatch
+  SpokenShelfWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.1"
+    sources:
+      - path: SpokenShelfWidgets
+      - path: SpokenShelf/Intents/PlaybackIntents.swift
+      - path: SpokenShelf/Intents/WidgetSnapshot.swift
+    info:
+      path: SpokenShelfWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: SpokenShelf
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.cruzjones.spokenshelf.widgets
+        CODE_SIGN_ENTITLEMENTS: SpokenShelfWidgets/SpokenShelfWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+  SpokenShelfTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.1"
+    sources:
+      - path: SpokenShelfTests
+    dependencies:
+      - target: SpokenShelf
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.cruzjones.spokenshelf.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SpokenShelf.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SpokenShelf"
+  SpokenShelfUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.1"
+    sources:
+      - path: SpokenShelfUITests
+    dependencies:
+      - target: SpokenShelf
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.cruzjones.spokenshelf.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_TARGET_NAME: SpokenShelf
+schemes:
+  SpokenShelf:
+    build:
+      targets:
+        SpokenShelf: all
+        SpokenShelfTests: [test]
+        SpokenShelfUITests: [test]
+    test:
+      targets:
+        - SpokenShelfTests
+      gatherCoverageData: true
+  # The watch app alone, for the watch simulator.
+  SpokenShelfWatch:
+    build:
+      targets:
+        SpokenShelfWatch: all
+        SpokenShelfWatchUITests: [test]
+    test:
+      targets:
+        - SpokenShelfWatchUITests
+  SpokenShelfUITests:
+    build:
+      targets:
+        SpokenShelf: all
+        SpokenShelfUITests: [test]
+    test:
+      targets:
+        - SpokenShelfUITests

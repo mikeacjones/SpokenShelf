@@ -52,6 +52,19 @@ SpokenShelf is an iPhone, Apple Watch, and CarPlay audiobook player for [Audiobo
 | :---: | :---: | :---: | :---: |
 | ![Watch Now Playing](screenshots/Apple-Watch-01-NowPlaying.png) | ![Watch On This Watch](screenshots/Apple-Watch-02-OnThisWatch.png) | ![Watch Shelf](screenshots/Apple-Watch-03-Shelf.png) | ![Watch Chapters](screenshots/Apple-Watch-04-Chapters.png) |
 
+## Building from source
+
+SpokenShelf is built in Swift 6 with SwiftUI and no third-party dependencies.
+
+- Open `SpokenShelf.xcodeproj` in Xcode (27.2 or later, iOS 26.1+ deployment target).
+- If you edit `project.yml`, regenerate the Xcode project with [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`xcodegen generate`).
+- Launch with `-demo` (or tap **Try the Demo Library** on the sign-in screen) to run against the built-in public-domain demo library with no server required.
+- CarPlay requires the `com.apple.developer.carplay-audio` entitlement; remove it from `SpokenShelf/SpokenShelf.entitlements` when signing a personal device build without that grant.
+
 ## Support
 
 Have a question, bug report, or feature idea? Check the [Support & FAQ](support.md) page first, or open an issue on the [SpokenShelf issue tracker](https://github.com/mikeacjones/SpokenShelf/issues).
+
+## Licence
+
+SpokenShelf is released under the [MIT License](LICENSE). See [Licences & Credits](licenses.md) for bundled font licences and colour theme attributions.

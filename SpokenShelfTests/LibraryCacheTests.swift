@@ -13,6 +13,12 @@ final class FakeLibraryServer: @unchecked Sendable {
         var addedAt: Int64 = 1
         var tags: [String] = []
         var genres: [String] = []
+        var duration: Double = 3600
+        var numAudioFiles: Int? = nil
+        var numTracks: Int? = nil
+        var author: String = "Author"
+        var isMissing: Bool? = nil
+        var isInvalid: Bool? = nil
     }
 
     /// A second book library, "lib2", with these books.
@@ -90,7 +96,8 @@ final class FakeLibraryServer: @unchecked Sendable {
             return json(["results": slice.map { Self.itemJSON($0) }, "total": sorted.count, "limit": limit, "page": page])
         case "/api/libraries/lib/filterdata":
             let series = Set(books.compactMap { $0.series?.components(separatedBy: " #").first }).union(extraSeries)
-            return json(["authors": [["id": "a1", "name": "Author"]],
+            let authors = Set(books.map(\.author)).sorted()
+            return json(["authors": authors.enumerated().map { ["id": "a\($0.offset + 1)", "name": $0.element] },
                          "series": series.sorted().map { ["id": "s-\($0)", "name": $0] },
                          "narrators": [], "bookCount": books.count])
         case "/api/libraries/lib/collections":
@@ -108,12 +115,20 @@ final class FakeLibraryServer: @unchecked Sendable {
     }
 
     static func itemJSON(_ b: Book, library: String = "lib") -> [String: Any] {
-        [
-            "id": b.id, "libraryId": library, "mediaType": "book", "addedAt": b.addedAt, "updatedAt": b.updatedAt,
-            "media": ["id": "m-\(b.id)", "duration": 3600, "tags": b.tags,
-                      "metadata": ["title": b.title, "authorName": "Author", "seriesName": b.series ?? "", "genres": b.genres,
-                                   "titleIgnorePrefix": SortKey.ignoringArticle(b.title)]],
+        var media: [String: Any] = [
+            "id": "m-\(b.id)", "duration": b.duration, "tags": b.tags,
+            "metadata": ["title": b.title, "authorName": b.author, "seriesName": b.series ?? "", "genres": b.genres,
+                         "titleIgnorePrefix": SortKey.ignoringArticle(b.title)],
         ]
+        if let numAudioFiles = b.numAudioFiles { media["numAudioFiles"] = numAudioFiles }
+        if let numTracks = b.numTracks { media["numTracks"] = numTracks }
+        var item: [String: Any] = [
+            "id": b.id, "libraryId": library, "mediaType": "book", "addedAt": b.addedAt, "updatedAt": b.updatedAt,
+            "media": media,
+        ]
+        if let isMissing = b.isMissing { item["isMissing"] = isMissing }
+        if let isInvalid = b.isInvalid { item["isInvalid"] = isInvalid }
+        return item
     }
 }
 
@@ -616,6 +631,323 @@ final class LibrarySyncTests: XCTestCase {
         TestClock.assertNotRunaway(since: start, "syncing 5,000 books")
     }
 
+    func test_collectionsRequestsUseMinifiedAndPaginatePreservingBookOrder() async throws {
+        final class QueryLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [[String: String]] = []
+            func append(_ q: [String: String]) { lock.withLock { items.append(q) } }
+            func reset() { lock.withLock { items = [] } }
+            var all: [[String: String]] { lock.withLock { items } }
+        }
+        let queryLog = QueryLog()
+        let page0 = Data("""
+        {"results":[
+          {"id":"c1","name":"First","books":[{"id":"b3"},{"id":"b1","media":"bad"},{"id":"b2"}]},
+          {"id":"c2","name":"Second","books":[{"id":"b4"}]}
+        ],"total":3,"limit":2,"page":0}
+        """.utf8)
+        let page1 = Data("""
+        {"results":[
+          {"id":"c3","name":"Third","books":[{"id":"b5"},{"id":"b6"}]}
+        ],"total":3,"limit":2,"page":1}
+        """.utf8)
+        let empty = Data(#"{"results":[],"total":3,"limit":2,"page":2}"#.utf8)
+
+        OfflineURLProtocol.handler = { request in
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let query = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+            queryLog.append(query)
+            let page = Int(query["page"] ?? "0") ?? 0
+            return (200, page == 0 ? page0 : (page == 1 ? page1 : empty))
+        }
+
+        let lists = try await service.lists(.collection, libraryID: "lib")
+        XCTAssertEqual(lists.map(\.id), ["c1", "c2", "c3"])
+        XCTAssertEqual(lists.first?.bookIDs, ["b3", "b1", "b2"])
+        XCTAssertEqual(lists.last?.bookIDs, ["b5", "b6"])
+        let queries = queryLog.all
+        XCTAssertEqual(queries.count, 2)
+        XCTAssertTrue(queries.allSatisfy { $0["minified"] == "1" })
+        XCTAssertTrue(queries.allSatisfy { (Int($0["limit"] ?? "") ?? 0) > 0 })
+        XCTAssertEqual(queries.map { $0["page"] }, ["0", "1"])
+
+        // A server that ignores `page` and repeats page 0 stops without looping or duplicating.
+        queryLog.reset()
+        let stuckPage0 = Data("""
+        {"results":[
+          {"id":"c1","name":"First","books":[{"id":"b3"}]},
+          {"id":"c2","name":"Second","books":[{"id":"b4"}]}
+        ],"total":5,"limit":2,"page":0}
+        """.utf8)
+        OfflineURLProtocol.handler = { request in
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            queryLog.append(Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") }))
+            return (200, stuckPage0)
+        }
+        let nonPaginating = try await service.lists(.collection, libraryID: "lib")
+        XCTAssertEqual(nonPaginating.map(\.id), ["c1", "c2"])
+        XCTAssertLessThanOrEqual(queryLog.all.count, 2)
+    }
+
+    func test_collectionsSyncFailureLogsAndPreservesExistingCollections() async throws {
+        server.books = [.init(id: "b1", title: "Book 1", updatedAt: 1)]
+        try database.replaceServerLists(
+            libraryID: "lib",
+            kind: .collection,
+            [ServerList(id: "c1", name: "Kept", bookIDs: ["b1"])]
+        )
+
+        let base = OfflineURLProtocol.handler!
+        OfflineURLProtocol.handler = { request in
+            if request.url?.path == "/api/libraries/lib/collections" {
+                return (500, Data("Boom".utf8))
+            }
+            return base(request)
+        }
+
+        let startedAt = Date()
+        let report = try await sync()
+        XCTAssertEqual(report.librariesSynced, 1)
+        let kept = try database.lists(libraryID: "lib").filter { $0.kind == .collection }
+        XCTAssertEqual(kept.map(\.id), ["c1"], "a failed collections fetch must not empty stored collections")
+        let added = DiagnosticsLog.shared.recentEntries.filter { $0.0 >= startedAt }.map(\.1)
+        XCTAssertTrue(
+            added.contains { $0.localizedCaseInsensitiveContains("collections") },
+            "expected collections sync failure to be logged, got: \(added)"
+        )
+    }
+
+    func test_syncExcludesEbookOnlyItemsFromCacheSeriesAuthorsAndSearch() async throws {
+        server.books = [
+            .init(id: "b1", title: "Audio One", series: "Mixed #1", updatedAt: 1, addedAt: 1,
+                  duration: 3600, numAudioFiles: 1, numTracks: 1, author: "Shared Author"),
+            .init(id: "e1", title: "Ebook Two", series: "Mixed #2", updatedAt: 2, addedAt: 2,
+                  tags: ["EbookTag"], genres: ["EbookGenre"], duration: 0, numAudioFiles: 0, numTracks: 0, author: "Shared Author"),
+            .init(id: "b2", title: "Multi-File Three", series: "Mixed #3", updatedAt: 3, addedAt: 3,
+                  duration: 14_400, numAudioFiles: 12, numTracks: 12, author: "Shared Author"),
+            .init(id: "e2", title: "Ebook Standalone", series: "Ebooks Only #1", updatedAt: 4, addedAt: 4,
+                  duration: 0, numAudioFiles: 0, numTracks: 0, author: "Ebook Writer"),
+            .init(id: "e3", title: "No Audio Files", series: "Mixed #4", updatedAt: 5, addedAt: 5,
+                  duration: 1200, numAudioFiles: 0, numTracks: 0, author: "Shared Author"),
+        ]
+
+        let first = try await sync(pageSize: 10, firstLook: 3)
+        XCTAssertEqual(first.booksUpserted, 2)
+        XCTAssertEqual(Set(try database.books(libraryID: "lib").map(\.id)), ["b1", "b2"])
+
+        let cache = LibraryCache(database: database, localProgress: PlaybackProgressStore(directory: tempDir()))
+        XCTAssertEqual(Set(cache.books.map(\.id)), ["b1", "b2"])
+        XCTAssertEqual(cache.series.map(\.name), ["Mixed"])
+        XCTAssertEqual(cache.series.first?.books.map(\.bookID), ["b1", "b2"])
+        XCTAssertEqual(cache.authors.map(\.name), ["Shared Author"])
+        XCTAssertEqual(cache.authors.first?.numBooks, 2)
+        XCTAssertTrue(cache.searchIndex.search("Ebook").isEmpty)
+        XCTAssertFalse(cache.tags.contains("EbookTag"))
+        XCTAssertFalse(cache.genres.contains("EbookGenre"))
+
+        // Quick sync with unchanged mixed library stays a single look (no spurious full pass).
+        var before = server.pageRequests
+        _ = try await sync(pageSize: 10, firstLook: 3)
+        XCTAssertEqual(server.pageRequests - before, 1, "ebooks in server total must not trigger repeated full passes")
+
+        // A new ebook added on the server is ignored and settles in one look.
+        server.books.append(.init(id: "e4", title: "Ebook Four", updatedAt: 6, addedAt: 6,
+                                  duration: 0, numAudioFiles: 0, numTracks: 0, author: "Ebook Writer"))
+        before = server.pageRequests
+        let addedEbook = try await sync(pageSize: 10, firstLook: 3)
+        XCTAssertEqual(addedEbook.booksUpserted, 0)
+        XCTAssertEqual(server.pageRequests - before, 1)
+        XCTAssertNil(try database.book(id: "e4"))
+
+        // A new audiobook added on the server is stored in one look.
+        server.books.append(.init(id: "b3", title: "Audio Four", series: "Mixed #5", updatedAt: 7, addedAt: 7,
+                                  duration: 5400, numAudioFiles: 3, numTracks: 3, author: "Shared Author"))
+        before = server.pageRequests
+        let addedAudio = try await sync(pageSize: 10, firstLook: 3)
+        XCTAssertEqual(addedAudio.booksUpserted, 1)
+        XCTAssertEqual(server.pageRequests - before, 1)
+        XCTAssertNotNil(try database.book(id: "b3"))
+
+        // Removing an audiobook still triggers reconciliation despite ebooks being excluded.
+        server.books.removeAll { $0.id == "b2" }
+        let removedAudio = try await sync(pageSize: 10, firstLook: 3)
+        XCTAssertEqual(removedAudio.booksDeleted, 1)
+        XCTAssertNil(try database.book(id: "b2"))
+
+        // An audiobook that loses its audio via a pushed change is deleted; an ebook that gains audio is added.
+        if let idx = server.books.firstIndex(where: { $0.id == "b1" }) {
+            server.books[idx].duration = 0
+            server.books[idx].numAudioFiles = 0
+            server.books[idx].numTracks = 0
+        }
+        if let idx = server.books.firstIndex(where: { $0.id == "e1" }) {
+            server.books[idx].duration = 2400
+            server.books[idx].numAudioFiles = 1
+            server.books[idx].numTracks = 1
+        }
+        let changed = try await LibrarySync(database: database, pageSize: 10, firstLook: 3).sync(service: service, changed: ["b1", "e1"])
+        XCTAssertEqual(changed.booksDeleted, 1)
+        XCTAssertEqual(changed.booksUpserted, 1)
+        XCTAssertNil(try database.book(id: "b1"))
+        XCTAssertNotNil(try database.book(id: "e1"))
+
+        before = server.pageRequests
+        _ = try await sync(pageSize: 10, firstLook: 3)
+        XCTAssertEqual(server.pageRequests - before, 1)
+    }
+
+    func test_legacyCachedEbooksAreExcludedOnReadAndUpsertRejectsEbooks() async throws {
+        server.books = [
+            .init(id: "b1", title: "Audio One", series: "Saga #1", updatedAt: 1, addedAt: 1, duration: 3600, numAudioFiles: 1, numTracks: 1),
+            .init(id: "e1", title: "Legacy Ebook", series: "Saga #2", updatedAt: 2, addedAt: 2, duration: 0, numAudioFiles: 0, numTracks: 0),
+        ]
+        try database.replaceLibraries([Library(id: "lib", name: "Books", mediaType: "book", displayOrder: 1)])
+        // Seed a legacy SQLite row as an older app version would have stored it.
+        try database.writer.run(
+            """
+            INSERT INTO books (id, libraryId, mediaId, title, author, seriesName, numTracks, numAudioFiles, duration, addedAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text("b1"), .text("lib"), .text("m-b1"), .text("Audio One"), .text("Author"), .text("Saga #1"), .int(1), .int(1), .double(3600), .int(1)]
+        )
+        try database.writer.run(
+            """
+            INSERT INTO books (id, libraryId, mediaId, title, author, seriesName, numTracks, numAudioFiles, duration, addedAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text("e1"), .text("lib"), .text("m-e1"), .text("Legacy Ebook"), .text("Author"), .text("Saga #2"), .int(0), .int(0), .double(0), .int(2)]
+        )
+        try database.replaceSeries(libraryID: "lib", [
+            SeriesEntry(id: "s-Saga", libraryId: "lib", name: "Saga", nameIgnorePrefix: "Saga", addedAt: 1,
+                        books: [SeriesBook(bookID: "b1", sequence: "1"), SeriesBook(bookID: "e1", sequence: "2")]),
+        ])
+
+        XCTAssertEqual(try database.books(libraryID: "lib").map(\.id), ["b1"])
+        XCTAssertNil(try database.book(id: "e1"))
+
+        let cache = LibraryCache(database: database, localProgress: PlaybackProgressStore(directory: tempDir()))
+        XCTAssertEqual(cache.books.map(\.id), ["b1"])
+        XCTAssertEqual(cache.series.first?.books.map(\.bookID), ["b1"])
+        XCTAssertTrue(cache.searchIndex.search("Legacy").isEmpty)
+
+        // Direct cache.upsert (used by server search) also refuses ebook-only items.
+        let ebookJSON = FakeLibraryServer.itemJSON(.init(id: "e2", title: "Search Ebook", updatedAt: 3, duration: 0, numAudioFiles: 0, numTracks: 0))
+        let ebook = try JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: ebookJSON))
+        cache.upsert(items: [ebook])
+        XCTAssertNil(cache.book(id: "e2"))
+        XCTAssertEqual(cache.books.map(\.id), ["b1"])
+
+        // A full sync prunes the legacy ebook row from SQLite.
+        let full = try await sync(full: true)
+        XCTAssertEqual(full.booksDeleted, 1)
+        XCTAssertEqual(try database.bookIDs(libraryID: "lib"), ["b1"])
+    }
+
+    func test_missingAndInvalidFlagsPersistInLibraryCacheAndUpdateOnResync() async throws {
+        server.books = [
+            .init(id: "ok", title: "Available", updatedAt: 1, addedAt: 1, isMissing: false, isInvalid: false),
+            .init(id: "missing", title: "Missing Book", updatedAt: 1, addedAt: 2, isMissing: true, isInvalid: false),
+            .init(id: "invalid", title: "Invalid Book", updatedAt: 1, addedAt: 3, isMissing: false, isInvalid: true),
+            .init(id: "invalid-zero", title: "Zero Duration Invalid", updatedAt: 1, addedAt: 4, duration: 0, numAudioFiles: 0, numTracks: 0, isMissing: false, isInvalid: true),
+            .init(id: "ebook", title: "Valid Ebook", updatedAt: 1, addedAt: 5, duration: 0, numAudioFiles: 0, numTracks: 0, isMissing: false, isInvalid: false),
+        ]
+        _ = try await sync()
+
+        let cache = LibraryCache(database: database, localProgress: PlaybackProgressStore(directory: tempDir()))
+        let ok = try XCTUnwrap(cache.book(id: "ok"))
+        let missing = try XCTUnwrap(cache.book(id: "missing"))
+        let invalid = try XCTUnwrap(cache.book(id: "invalid"))
+        let invalidZero = try XCTUnwrap(cache.book(id: "invalid-zero"), "zero-duration invalid book must be persisted so UI can flag it unavailable")
+        XCTAssertNil(cache.book(id: "ebook"), "valid ebook-only item must remain excluded")
+        XCTAssertFalse(ok.isUnavailable)
+        XCTAssertEqual(missing.isMissing, true)
+        XCTAssertTrue(missing.isUnavailable)
+        XCTAssertEqual(invalid.isInvalid, true)
+        XCTAssertTrue(invalid.isUnavailable)
+        XCTAssertEqual(invalidZero.isInvalid, true)
+        XCTAssertTrue(invalidZero.isUnavailable)
+        XCTAssertFalse(invalidZero.isPlayableAudiobook)
+        XCTAssertFalse(missing.isPlayableAudiobook)
+
+        // When the server restores the missing files, a resync clears the flag.
+        server.books[1].isMissing = false
+        server.books[1].updatedAt = 2
+        _ = try await sync(full: true)
+        cache.reload()
+        let restored = try XCTUnwrap(cache.book(id: "missing"))
+        XCTAssertEqual(restored.isMissing, false)
+        XCTAssertFalse(restored.isUnavailable)
+        XCTAssertTrue(restored.isPlayableAudiobook)
+    }
+
+    func test_schemaV4MigratesToV5WithoutDroppingOfflineData() throws {
+        let url = tempDir().appendingPathComponent("v4.sqlite")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        // Build a v4 schema database (without isMissing / isInvalid columns) and populate user offline data.
+        do {
+            let v4 = try SQLiteConnection(path: url.path)
+            try v4.execute("""
+            CREATE TABLE libraries (id TEXT PRIMARY KEY, name TEXT NOT NULL, mediaType TEXT NOT NULL, displayOrder INTEGER);
+            CREATE TABLE books (
+                id TEXT PRIMARY KEY, libraryId TEXT NOT NULL, mediaId TEXT NOT NULL,
+                title TEXT, titleIgnorePrefix TEXT, subtitle TEXT,
+                author TEXT, authorLF TEXT, narrator TEXT, seriesName TEXT,
+                genres TEXT, tags TEXT, publishedYear TEXT, publisher TEXT, description TEXT,
+                isbn TEXT, asin TEXT, language TEXT, explicit INTEGER, abridged INTEGER,
+                coverPath TEXT, numTracks INTEGER, numAudioFiles INTEGER, numChapters INTEGER,
+                duration REAL, size INTEGER, numFiles INTEGER,
+                addedAt INTEGER NOT NULL, updatedAt INTEGER
+            );
+            CREATE TABLE series (id TEXT PRIMARY KEY, libraryId TEXT NOT NULL, name TEXT NOT NULL, nameIgnorePrefix TEXT, addedAt INTEGER);
+            CREATE TABLE series_books (seriesId TEXT NOT NULL, bookId TEXT NOT NULL, sequence TEXT, position INTEGER NOT NULL, PRIMARY KEY (seriesId, bookId));
+            CREATE TABLE authors (id TEXT PRIMARY KEY, libraryId TEXT NOT NULL, name TEXT NOT NULL, lastFirst TEXT, numBooks INTEGER);
+            CREATE TABLE lists (key TEXT PRIMARY KEY, serverId TEXT, kind TEXT NOT NULL, libraryId TEXT NOT NULL, name TEXT NOT NULL, description TEXT, state TEXT NOT NULL DEFAULT 'saved', createdAt INTEGER NOT NULL DEFAULT 0, sentName TEXT, sentBooks TEXT, sentAt INTEGER);
+            CREATE TABLE list_books (listKey TEXT NOT NULL, bookId TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (listKey, bookId));
+            CREATE TABLE progress (itemId TEXT PRIMARY KEY, progressId TEXT, duration REAL, progress REAL, currentTime REAL, isFinished INTEGER, hideFromContinue INTEGER, lastUpdate INTEGER, startedAt INTEGER, finishedAt INTEGER);
+            CREATE TABLE sync_state (libraryId TEXT PRIMARY KEY, cursor INTEGER NOT NULL, lastFullReconcile REAL, isComplete INTEGER NOT NULL);
+            CREATE TABLE item_details (itemId TEXT PRIMARY KEY, json BLOB NOT NULL, fetchedAt REAL NOT NULL);
+            CREATE TABLE journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, itemId TEXT NOT NULL, position REAL NOT NULL, duration REAL NOT NULL, wallTime INTEGER NOT NULL, listened REAL NOT NULL, sessionId TEXT, sessionOpen INTEGER NOT NULL, isFinished INTEGER NOT NULL DEFAULT 0, synced INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE position_history (id INTEGER PRIMARY KEY AUTOINCREMENT, itemId TEXT NOT NULL, fromPosition REAL NOT NULL, toPosition REAL NOT NULL, cause TEXT NOT NULL, at REAL NOT NULL);
+            CREATE TABLE bookmarks (itemId TEXT NOT NULL, time REAL NOT NULL, title TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (itemId, time));
+            CREATE TABLE queue (itemId TEXT PRIMARY KEY, position INTEGER NOT NULL);
+            CREATE TABLE pending_ops (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, itemId TEXT, payload BLOB, createdAt REAL NOT NULL);
+            INSERT INTO libraries VALUES ('lib', 'Books', 'book', 1);
+            INSERT INTO books (id, libraryId, mediaId, title, author, duration, addedAt) VALUES ('b1', 'lib', 'm1', 'Existing', 'Author', 3600, 1);
+            INSERT INTO journal (itemId, position, duration, wallTime, listened, sessionOpen, synced) VALUES ('b1', 120, 3600, 1000, 60, 0, 0);
+            INSERT INTO bookmarks VALUES ('b1', 120, 'Offline Note', 1000);
+            INSERT INTO queue VALUES ('b1', 0);
+            INSERT INTO pending_ops (kind, itemId, createdAt) VALUES ('createBookmark', 'b1', 1000);
+            PRAGMA user_version = 4;
+            """)
+        }
+
+        // Open with current LibraryDatabase: migrates v4 -> v5 additively.
+        let migrated = try LibraryDatabase(url: url)
+        let existing = try XCTUnwrap(migrated.book(id: "b1"))
+        XCTAssertEqual(existing.title, "Existing")
+        XCTAssertFalse(existing.isUnavailable)
+        XCTAssertEqual(ProgressJournal(database: migrated).unsynced().count, 1, "unsynced journal preserved")
+        let pendingStore = PendingOperations(database: migrated)
+        let bookmarks = BookmarkStore(database: migrated, outbox: Outbox(queue: pendingStore))
+        XCTAssertEqual(bookmarks.bookmarks(for: "b1").map(\.title), ["Offline Note"], "offline bookmark preserved")
+        XCTAssertEqual(UpNextQueue(database: migrated).itemIDs, ["b1"], "queue preserved")
+        let pendingCount = try migrated.reader.query("SELECT COUNT(*) FROM pending_ops") { $0.int(0) }.first
+        XCTAssertEqual(pendingCount, 1, "pending offline ops preserved")
+
+        // New missing book can be written and read back with its flag.
+        let missing = ShelfCore.LibraryItem(
+            id: "b2", libraryId: "lib", mediaType: "book", addedAt: 2, updatedAt: 2,
+            media: Media(id: "m2", metadata: MediaMetadata(title: "Gone", subtitle: nil, authorName: "Author", narratorName: nil, seriesName: nil, genres: nil, publishedYear: nil, description: nil, isbn: nil, asin: nil, language: nil, explicit: nil, abridged: nil),
+                         coverPath: nil, tags: nil, numTracks: 1, numAudioFiles: 1, numChapters: nil, duration: 3600, size: nil),
+            numFiles: 1, size: nil, isMissing: true, isInvalid: false
+        )
+        try migrated.upsertBooks([missing])
+        let loaded = try XCTUnwrap(migrated.book(id: "b2"))
+        XCTAssertEqual(loaded.isMissing, true)
+        XCTAssertTrue(loaded.isUnavailable)
+    }
+
     private func tempDir() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     }
@@ -1065,9 +1397,12 @@ final class TagsGoneTests: XCTestCase {
 /// Series order, through `SeriesReading`: the one place that decides what
 /// is next, what is left and how far through a series the listener is.
 final class SeriesReadingTests: XCTestCase {
-    private func book(_ id: String, duration: Double = 3600, author: String = "A") -> ShelfCore.LibraryItem {
-        let json: [String: Any] = ["id": id, "libraryId": "lib", "mediaType": "book", "addedAt": 0,
-                                   "media": ["id": "m\(id)", "duration": duration, "metadata": ["title": "Book \(id)", "authorName": author]]]
+    private func book(_ id: String, duration: Double = 3600, numAudioFiles: Int? = nil, author: String = "A", isMissing: Bool? = nil, isInvalid: Bool? = nil) -> ShelfCore.LibraryItem {
+        var media: [String: Any] = ["id": "m\(id)", "duration": duration, "metadata": ["title": "Book \(id)", "authorName": author]]
+        if let numAudioFiles { media["numAudioFiles"] = numAudioFiles }
+        var json: [String: Any] = ["id": id, "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": media]
+        if let isMissing { json["isMissing"] = isMissing }
+        if let isInvalid { json["isInvalid"] = isInvalid }
         return try! JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
@@ -1187,14 +1522,49 @@ final class SeriesReadingTests: XCTestCase {
         XCTAssertEqual(r.sequences["2"], "2", "sequence numbers stay the series' own")
     }
 
-    func test_zeroLengthsOverrunsAndMixedAuthors() {
-        let books = [book("2", duration: 0, author: "A"), book("3", duration: 100, author: "B")]
+    func test_overrunsAndMixedAuthors() {
+        let books = [book("2", duration: 1, author: "A"), book("3", duration: 100, author: "B")]
         let odd = SeriesReading(series: series(["1", "2", "3"]), books: books, progress: ["3": progress("3", time: 500, duration: 100)])
         XCTAssertEqual(odd.next?.id, "3", "the started book")
-        XCTAssertEqual(odd.remainingDuration, 0, "a position past the end is not negative time left")
+        XCTAssertEqual(odd.remainingDuration, 1, "a position past the end is not negative time left")
         XCTAssertNil(odd.author)
         XCTAssertEqual(odd.facts, "2 books · 1m")
         XCTAssertEqual(reading(["1"]).author, "A")
+    }
+
+    func test_ebookOnlyAndUnavailableItemsAreExcludedFromCountsAndNextBook() {
+        let books = [
+            book("1", duration: 3600, numAudioFiles: 1),
+            book("2", duration: 0, numAudioFiles: 0),
+            book("3", duration: 3600, numAudioFiles: 4),
+            book("4", duration: 3600, numAudioFiles: 0),
+            book("5", duration: 3600, numAudioFiles: 1, isMissing: true),
+            book("6", duration: 0, numAudioFiles: 0, isInvalid: true),
+        ]
+        let r = SeriesReading(
+            series: series(["1", "2", "3", "4", "5", "6"]),
+            books: books,
+            progress: ["1": progress("1", time: 3600, finished: true)]
+        )
+        XCTAssertEqual(r.books.map(\.id), ["1", "3"])
+        XCTAssertEqual(r.total, 2)
+        XCTAssertEqual(r.finished, 1)
+        XCTAssertEqual(r.fractionFinished, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(r.next?.id, "3")
+        XCTAssertEqual(r.next(after: "1")?.id, "3")
+        XCTAssertEqual(r.firstUnstarted?.id, "3")
+        XCTAssertEqual(r.remaining.map(\.id), ["3"])
+        XCTAssertEqual(r.facts, "2 books · 2h")
+        XCTAssertEqual(r.sequences["3"], "3", "sequence numbers stay the series' own")
+
+        let done = SeriesReading(
+            series: series(["1", "2", "3", "4", "5", "6"]),
+            books: books,
+            progress: ["1": progress("1", time: 3600, finished: true), "3": progress("3", time: 3600, finished: true)]
+        )
+        XCTAssertEqual(done.state, .finished)
+        XCTAssertNil(done.next)
+        XCTAssertEqual(done.progressLine, "All 2 finished")
     }
 
     func test_aMissingSequenceFallsBackToThePosition() {

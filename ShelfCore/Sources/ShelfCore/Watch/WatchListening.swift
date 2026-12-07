@@ -96,6 +96,7 @@ public final class WatchListening {
         player.sleepTimer = sleepTimer
         player.extraHeaders = { auth.serverStore.customHeaders }
         downloadManager.extraHeaders = { auth.serverStore.customHeaders }
+        downloadManager.serverBaseURL = { auth.serverStore.config.baseURL }
         downloadManager.refreshToken = { rejected in await auth.recoverToken(rejected: rejected) }
         observeAudioRoute()
         player.onBookFinished = { [weak self] item in self?.removeFinished([item.id], includingLoaded: true) }

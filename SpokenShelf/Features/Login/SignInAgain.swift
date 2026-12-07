@@ -42,8 +42,17 @@ struct SignInAgainSheet: View {
     @State private var password = ""
     @State private var isSubmitting = false
     @State private var confirmSignOut = false
-    /// Whether the server offers single sign-on; asked when the sheet opens.
-    @State private var offersSingleSignOn = false
+    /// Sign-in methods and OpenID button label reported by `/status`;
+    /// asked when the sheet opens.
+    @State private var authOptions = ServerAuthOptions.default
+
+    private var canSubmit: Bool {
+        authOptions.canSubmitLocal(
+            url: auth.serverStore.config.url,
+            username: auth.serverStore.config.username,
+            isSubmitting: isSubmitting
+        )
+    }
 
     var body: some View {
         let config = auth.serverStore.config
@@ -55,20 +64,25 @@ struct SignInAgainSheet: View {
                         url.host().map { host in url.port.map { "\(host):\($0)" } ?? host } ?? config.url
                     } ?? config.url)
                     LabeledContent("User", value: config.username)
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
-                        .submitLabel(.go)
-                        .onSubmit { Task { await signIn() } }
-                        .accessibilityIdentifier("signInAgain.password")
+                    if authOptions.allowsLocal {
+                        SecureField("Password", text: $password)
+                            .textContentType(.password)
+                            .submitLabel(.go)
+                            .onSubmit { Task { await signIn() } }
+                            .accessibilityIdentifier("signInAgain.password")
+                    }
                 } footer: {
                     if let error = auth.lastError {
                         Text(error).foregroundStyle(.red)
                     }
                 }
-                if offersSingleSignOn {
+                if authOptions.allowsOpenID {
                     Section {
-                        Button("Use Single Sign-On") { Task { await signInWithSingleSignOn() } }
-                            .disabled(isSubmitting)
+                        Button(authOptions.openIDButtonLabel(fallback: "Use Single Sign-On")) {
+                            Task { await signInWithSingleSignOn() }
+                        }
+                        .disabled(!authOptions.canSubmitOpenID(url: config.url, isSubmitting: isSubmitting))
+                        .accessibilityIdentifier("signInAgain.sso")
                     }
                 }
                 Section {
@@ -83,24 +97,26 @@ struct SignInAgainSheet: View {
                         }
                 }
             }
-            .task { offersSingleSignOn = await auth.serverOffersOpenID(url: config.url) }
+            .task { authOptions = await auth.serverAuthOptions(url: config.url) }
             // Signed in again, here or quietly with the saved password.
             .onChange(of: auth.sessionEnded) { _, ended in if !ended { dismiss() } }
             .navigationTitle("Sign In Again")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Sign In") { Task { await signIn() } }
-                        .disabled(password.isEmpty || isSubmitting)
-                        .accessibilityIdentifier("signInAgain.submit")
+                if authOptions.allowsLocal {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Sign In") { Task { await signIn() } }
+                            .disabled(!canSubmit)
+                            .accessibilityIdentifier("signInAgain.submit")
+                    }
                 }
             }
         }
     }
 
     private func signIn() async {
-        guard !password.isEmpty, !isSubmitting else { return }
+        guard canSubmit else { return }
         isSubmitting = true
         defer { isSubmitting = false }
         await auth.signInAgain(password: password)

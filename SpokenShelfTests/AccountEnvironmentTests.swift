@@ -200,9 +200,10 @@ final class UnifiedLibraryTests: XCTestCase {
         environments = []
     }
 
-    private func book(_ id: String, _ title: String, author: String = "An Author") throws -> ShelfCore.LibraryItem {
-        let object: [String: Any] = ["id": id, "libraryId": "lib", "mediaType": "book", "addedAt": 0,
-                                     "media": ["id": "m-\(id)", "metadata": ["title": title, "authorName": author], "duration": 1000]]
+    private func book(_ id: String, _ title: String, author: String = "An Author", coverPath: String? = "/metadata/cover.jpg") throws -> ShelfCore.LibraryItem {
+        var media: [String: Any] = ["id": "m-\(id)", "metadata": ["title": title, "authorName": author], "duration": 1000]
+        if let coverPath { media["coverPath"] = coverPath }
+        let object: [String: Any] = ["id": id, "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": media]
         return try JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
@@ -234,8 +235,9 @@ final class UnifiedLibraryTests: XCTestCase {
         XCTAssertEqual(Set(library.sources[1].books.map(\.title)), ["Emma", "Sherlock Holmes"])
         XCTAssertEqual(library.all.count, 4, "the same book id in two accounts is two entries")
         XCTAssertEqual(Set(library.all.map(\.id)).count, 4, "each with an identity of its own")
-        XCTAssertEqual(library.all.first { $0.book.id == "b" }?.coverURL?.absoluteString, "https://friend.example.com/api/items/b/cover",
-                       "a cover comes from the book's own server")
+        let bCover = try XCTUnwrap(library.all.first { $0.book.id == "b" }?.coverURL)
+        XCTAssertEqual(bCover.host, "friend.example.com", "a cover comes from the book's own server")
+        XCTAssertEqual(bCover.path, "/api/items/b/cover")
     }
 
     func test_inProgressIsMergedAcrossAccountsByWhenItWasHeard() throws {

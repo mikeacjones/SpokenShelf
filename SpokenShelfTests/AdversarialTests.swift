@@ -627,4 +627,67 @@ final class AdversarialCoverTests: XCTestCase {
         let image = try XCTUnwrap(CoverImageCache.shared.memoryHit(request.url))
         XCTAssertLessThanOrEqual(max(image.size.width, image.size.height) * image.scale, 240)
     }
+
+    func test_notFoundCoverIsSuppressedAcrossSizesAndPreloadsUntilMetadataChanges() async {
+        let png = Self.png
+        OfflineURLProtocol.handler = { request in
+            if request.url?.query?.contains("ts=v2") == true { return (200, png) }
+            return (404, Data("Not found".utf8))
+        }
+        let v1Grid = URL(string: "https://\(host!)/api/items/missing-404/cover?ts=v1&width=400&format=webp")!
+        let v1Detail = URL(string: "https://\(host!)/api/items/missing-404/cover?ts=v1&width=900&format=webp")!
+        let v1Plain = URL(string: "https://\(host!)/api/items/missing-404/cover?ts=v1")!
+        let v1Shelf = CoverRequest(url: URL(string: "https://\(host!)/api/items/missing-404/cover?ts=v1&width=240&format=webp")!, maxPixel: 240)
+        let v2Grid = URL(string: "https://\(host!)/api/items/missing-404/cover?ts=v2&width=400&format=webp")!
+
+        let first = await CoverImageCache.shared.load(v1Grid, maxPixel: 400)
+        XCTAssertNil(first)
+
+        // Repeated loads at the same size, other sizes, plain URL, and preload must not hit the server again.
+        let again = await CoverImageCache.shared.load(v1Grid, maxPixel: 400)
+        let detail = await CoverImageCache.shared.load(v1Detail, maxPixel: 900)
+        let plain = await CoverImageCache.shared.load(v1Plain, maxPixel: 1200)
+        XCTAssertNil(again)
+        XCTAssertNil(detail)
+        XCTAssertNil(plain)
+        XCTAssertNil(CoverImageCache.shared.preload([v1Shelf]), "preload skips known-404 covers")
+        let v1Hits = OfflineURLProtocol.receivedRequests.filter { $0.url?.host == host && $0.url?.query?.contains("ts=v1") == true }
+        XCTAssertEqual(v1Hits.count, 1, "a 404 cover must only be requested once during the session")
+
+        // A new cover freshness token from server metadata bypasses the negative cache and loads the new cover.
+        let updated = await CoverImageCache.shared.load(v2Grid, maxPixel: 400)
+        XCTAssertNotNil(updated)
+    }
+
+    func test_transientServerErrorsAreNotNegativelyCached() async {
+        let png = Self.png
+        let attempts = NSLock()
+        nonisolated(unsafe) var count = 0
+        OfflineURLProtocol.handler = { _ in
+            let attempt = attempts.withLock { count += 1; return count }
+            return attempt == 1 ? (500, Data("Server error".utf8)) : (200, png)
+        }
+        let url = URL(string: "https://\(host!)/api/items/flaky/cover?ts=v1&width=400&format=webp")!
+        let first = await CoverImageCache.shared.load(url, maxPixel: 400)
+        let second = await CoverImageCache.shared.load(url, maxPixel: 400)
+        XCTAssertNil(first)
+        XCTAssertNotNil(second, "HTTP 500 must not suppress later retries")
+        XCTAssertEqual(OfflineURLProtocol.receivedRequests.filter { $0.url?.host == host }.count, 2)
+    }
+
+    func test_removeAllClearsNotFoundSuppression() async {
+        let png = Self.png
+        nonisolated(unsafe) var allow = false
+        OfflineURLProtocol.handler = { _ in allow ? (200, png) : (404, Data()) }
+        let url = URL(string: "https://\(host!)/api/items/reset-404/cover?ts=v1&width=400&format=webp")!
+
+        let first = await CoverImageCache.shared.load(url, maxPixel: 400)
+        XCTAssertNil(first)
+        allow = true
+        let suppressed = await CoverImageCache.shared.load(url, maxPixel: 400)
+        XCTAssertNil(suppressed, "still suppressed before removeAll")
+        CoverImageCache.shared.removeAll()
+        let recovered = await CoverImageCache.shared.load(url, maxPixel: 400)
+        XCTAssertNotNil(recovered, "removeAll clears 404 suppression")
+    }
 }

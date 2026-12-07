@@ -175,6 +175,10 @@ final class MediaPlayerPublisher: NowPlayingPublishing {
 @MainActor
 final class NowPlayingArtworkLoader {
     private(set) var image: UIImage?
+    /// Freshness token (`ts`) of the current cover URL, if any. Changes when
+    /// the book's cover is updated on the server, while staying identical
+    /// across server address switches (home LAN <-> remote).
+    private(set) var version: String?
     private var bookID: String?
     private var task: Task<Void, Never>?
     private let cached: @MainActor (URL) -> UIImage?
@@ -197,18 +201,25 @@ final class NowPlayingArtworkLoader {
     /// Makes sure the cover of `bookID` is loaded or being loaded.
     /// `onLoad` is called when one arrives later.
     func load(bookID newID: String?, url newURL: URL?, onLoad: @escaping @MainActor () -> Void) {
-        if newID != bookID {
+        let newVersion = Self.coverVersion(of: newURL)
+        let coverRemoved = newURL == nil && (image != nil || task != nil)
+        let versionChanged = newID == bookID && newURL != nil && newVersion != version && (image != nil || url != nil)
+        if newID != bookID || coverRemoved || versionChanged {
             task?.cancel()
             task = nil
             run += 1
             image = nil
             bookID = newID
+            version = newVersion
+        } else if version == nil {
+            version = newVersion
         }
         url = newURL
         // Have it, or fetching it, or nowhere to fetch it from.
         guard image == nil, task == nil, let newURL, let newID else { return }
         if let hit = cached(newURL) {
             image = hit
+            version = newVersion
             return
         }
         run += 1
@@ -239,6 +250,13 @@ final class NowPlayingArtworkLoader {
         run += 1
         bookID = nil
         url = nil
+        version = nil
         image = nil
+    }
+
+    private static func coverVersion(of url: URL?) -> String? {
+        guard let url,
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        return items.first(where: { $0.name == "ts" })?.value
     }
 }

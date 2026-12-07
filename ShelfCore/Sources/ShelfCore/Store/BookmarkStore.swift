@@ -50,6 +50,9 @@ public final class BookmarkStore {
         self.outbox = outbox
     }
 
+    /// The store changed underneath (for example after an account erase).
+    public func refresh() { revision += 1 }
+
     public func bookmarks(for itemID: String) -> [Bookmark] {
         _ = revision
         return (try? database.reader.query(

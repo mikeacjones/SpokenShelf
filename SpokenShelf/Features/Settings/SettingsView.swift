@@ -264,7 +264,7 @@ private struct ServerSection: View {
                         Text("You'll sign in again on the new server.")
                     }
                 NavigationLink("Local Address") { LocalAddressView() }
-                NavigationLink("Custom Headers") { HeadersView() }
+                CustomHeadersLink()
                 NavigationLink("Accounts") { AccountsView() }
                     .accessibilityIdentifier("settings.accounts")
             }
@@ -387,48 +387,6 @@ private struct LocalAddressView: View {
     private func save() {
         auth.serverStore.setLocalURL(address)
         Task { await model.resolveServerAddress() }
-    }
-}
-
-/// Name and value pairs, kept in the Keychain, sent on every request.
-private struct HeadersView: View {
-    @Environment(AuthStore.self) private var auth
-    @State private var rows: [HeaderRow] = []
-
-    struct HeaderRow: Identifiable {
-        let id = UUID()
-        var name: String
-        var value: String
-    }
-
-    var body: some View {
-        ThemedForm {
-            Section {
-                ForEach($rows) { $row in
-                    VStack {
-                        TextField("Name", text: $row.name)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("Value", text: $row.value)
-                    }
-                }
-                .onDelete { rows.remove(atOffsets: $0) }
-                Button("Add Header") { rows.append(HeaderRow(name: "", value: "")) }
-            } footer: {
-                Text("Added to every request to your server, for proxies that need them. Values are stored in the Keychain.")
-            }
-        }
-        .navigationTitle("Custom Headers")
-        .onAppear {
-            rows = auth.serverStore.customHeaders.sorted { $0.key < $1.key }.map { HeaderRow(name: $0.key, value: $0.value) }
-        }
-        .onDisappear {
-            var headers: [String: String] = [:]
-            for row in rows where !row.name.trimmingCharacters(in: .whitespaces).isEmpty {
-                headers[row.name.trimmingCharacters(in: .whitespaces)] = row.value
-            }
-            auth.serverStore.setCustomHeaders(headers)
-        }
     }
 }
 

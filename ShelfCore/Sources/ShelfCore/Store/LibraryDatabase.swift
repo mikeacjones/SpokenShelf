@@ -14,7 +14,7 @@ public final class LibraryDatabase: Sendable {
     let writer: SQLiteConnection
     let url: URL
 
-    static let schemaVersion: Int64 = 4
+    static let schemaVersion: Int64 = 5
 
     /// Which lists were changed on this device, and when in the order of
     /// such changes. A sync notes where that order stands before asking
@@ -77,33 +77,56 @@ public final class LibraryDatabase: Sendable {
             .appendingPathComponent(demo ? "demo.sqlite" : "library.sqlite")
     }
 
-    /// Removes everything tied to the signed-in account. Used on sign-out
-    /// and when the server address changes.
-    func eraseAccountData() throws {
+    /// Removes account data from the database.
+    ///
+    /// - Parameter preservingUnsynced: When `true` (on sign-out, before it is
+    ///   known whether the same account will sign back in), wipes server-mirror
+    ///   tables while keeping unsynced listening journal entries, queued offline
+    ///   operations, and the local bookmarks and lists those operations need.
+    ///   When `false` (switching to a different account), wipes every table.
+    func eraseAccountData(preservingUnsynced: Bool = false) throws {
         try writer.transaction {
-            for table in ["books", "series", "series_books", "authors", "lists", "list_books",
-                          "progress", "libraries", "sync_state", "item_details", "journal", "position_history",
-                          "bookmarks", "queue", "pending_ops"] {
+            for table in ["books", "series", "series_books", "authors",
+                          "progress", "libraries", "sync_state", "item_details",
+                          "position_history", "queue"] {
                 try writer.run("DELETE FROM \(table)")
+            }
+            if preservingUnsynced {
+                try writer.run("DELETE FROM journal WHERE synced = 1")
+                try writer.run(
+                    "DELETE FROM bookmarks WHERE itemId NOT IN (SELECT itemId FROM pending_ops WHERE kind IN ('createBookmark', 'updateBookmark') AND itemId IS NOT NULL)"
+                )
+                try writer.run(
+                    "DELETE FROM lists WHERE serverId IS NOT NULL AND key NOT IN (SELECT itemId FROM pending_ops WHERE kind LIKE 'list%' AND itemId IS NOT NULL)"
+                )
+                try writer.run("DELETE FROM list_books WHERE listKey NOT IN (SELECT key FROM lists)")
+            } else {
+                for table in ["lists", "list_books", "journal", "bookmarks", "pending_ops"] {
+                    try writer.run("DELETE FROM \(table)")
+                }
             }
         }
     }
 
     // MARK: - Schema
 
-    /// Creates the tables. There is one schema and no steps between
-    /// versions: nothing released has a store to bring forward. A store
-    /// made by another version of the schema is emptied and made again;
-    /// the next sync refills it.
+    /// Creates or migrates the tables. Upgrading from schema v4 adds the
+    /// new book availability columns in place so unsynced offline data
+    /// (journal, bookmarks, queue, pending operations) is never dropped.
     private static func migrate(_ db: SQLiteConnection) throws {
         let version = try db.query("PRAGMA user_version") { $0.int(0) }.first ?? 0
         guard version != schemaVersion else { return }
         try db.transaction {
-            if version != 0 {
-                let tables = try db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'") { $0.text(0) }
-                for table in tables { try db.execute("DROP TABLE IF EXISTS \"\(table)\"") }
+            if version == 4 {
+                try db.execute("ALTER TABLE books ADD COLUMN isMissing INTEGER")
+                try db.execute("ALTER TABLE books ADD COLUMN isInvalid INTEGER")
+            } else {
+                if version != 0 {
+                    let tables = try db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'") { $0.text(0) }
+                    for table in tables { try db.execute("DROP TABLE IF EXISTS \"\(table)\"") }
+                }
+                try db.execute(schema)
             }
-            try db.execute(schema)
             try db.execute("PRAGMA user_version = \(schemaVersion)")
         }
     }
@@ -122,7 +145,8 @@ public final class LibraryDatabase: Sendable {
         isbn TEXT, asin TEXT, language TEXT, explicit INTEGER, abridged INTEGER,
         coverPath TEXT, numTracks INTEGER, numAudioFiles INTEGER, numChapters INTEGER,
         duration REAL, size INTEGER, numFiles INTEGER,
-        addedAt INTEGER NOT NULL, updatedAt INTEGER
+        addedAt INTEGER NOT NULL, updatedAt INTEGER,
+        isMissing INTEGER, isInvalid INTEGER
     );
     CREATE INDEX IF NOT EXISTS books_library ON books(libraryId);
     CREATE TABLE IF NOT EXISTS series (
@@ -219,15 +243,19 @@ extension LibraryDatabase {
     private static let bookColumns = """
     id, libraryId, mediaId, title, titleIgnorePrefix, subtitle, author, authorLF, narrator, seriesName,
     genres, tags, publishedYear, publisher, description, isbn, asin, language, explicit, abridged,
-    coverPath, numTracks, numAudioFiles, numChapters, duration, size, numFiles, addedAt, updatedAt
+    coverPath, numTracks, numAudioFiles, numChapters, duration, size, numFiles, addedAt, updatedAt,
+    isMissing, isInvalid
     """
 
     func books(libraryID: String) throws -> [LibraryItem] {
         try reader.query("SELECT \(Self.bookColumns) FROM books WHERE libraryId = ?", [.text(libraryID)], Self.book(from:))
+            .filter(\.isLibraryBook)
     }
 
     func book(id: String) throws -> LibraryItem? {
-        try reader.query("SELECT \(Self.bookColumns) FROM books WHERE id = ?", [.text(id)], Self.book(from:)).first
+        try reader.query("SELECT \(Self.bookColumns) FROM books WHERE id = ?", [.text(id)], Self.book(from:))
+            .first
+            .flatMap { $0.isLibraryBook ? $0 : nil }
     }
 
     private static func book(from row: SQLRow) -> LibraryItem {
@@ -271,12 +299,14 @@ extension LibraryDatabase {
             updatedAt: row.optionalInt(28),
             media: media,
             numFiles: row.optionalInt(26).map(Int.init),
-            size: row.optionalInt(25)
+            size: row.optionalInt(25),
+            isMissing: row.optionalBool(29),
+            isInvalid: row.optionalBool(30)
         )
     }
 
     func upsertBooks(_ items: [LibraryItem]) throws {
-        let rows: [[SQLValue]] = items.filter { $0.mediaType == "book" }.map { item in
+        let rows: [[SQLValue]] = items.filter(\.isLibraryBook).map { item in
             let m = item.media.metadata
             return [
                 .text(item.id), .text(item.libraryId), .text(item.media.id),
@@ -288,10 +318,11 @@ extension LibraryDatabase {
                 SQLValue(item.media.coverPath), SQLValue(item.media.numTracks), SQLValue(item.media.numAudioFiles),
                 SQLValue(item.media.numChapters), SQLValue(item.media.duration), SQLValue(item.size ?? item.media.size),
                 SQLValue(item.numFiles), .int(item.addedAt), SQLValue(item.updatedAt),
+                SQLValue(item.isMissing), SQLValue(item.isInvalid),
             ]
         }
-        guard !rows.isEmpty else { return }
-        let placeholders = Array(repeating: "?", count: 29).joined(separator: ", ")
+        guard let first = rows.first else { return }
+        let placeholders = Array(repeating: "?", count: first.count).joined(separator: ", ")
         try writer.transaction {
             try writer.runMany("INSERT OR REPLACE INTO books (\(Self.bookColumns)) VALUES (\(placeholders))", rows)
         }

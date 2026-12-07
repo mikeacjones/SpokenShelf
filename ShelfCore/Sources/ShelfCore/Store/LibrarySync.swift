@@ -40,21 +40,22 @@ public actor LibrarySync {
     }
 
     private let database: LibraryDatabase
-    /// What still did not fit, per library store, after the last time
-    /// every book was read. Some of it never can (a series with a comma
-    /// in its name splits in a book's own field; a restricted user is
-    /// told of series whose books they cannot see), and that much is no
-    /// reason to read everything again. Anything else is. Kept for the
-    /// run of the app, across the instances made for each account.
-    private static let settledMisfits = Misfits()
+    /// Per library store, what the last full pass settled: series names
+    /// that could not be matched to stored audiobooks (e.g. restricted or
+    /// ebook-only series) and how many non-playable items (ebook-only
+    /// entries) the server counts in `total`. Neither is a reason to read
+    /// everything again on every quick pass. Kept for the run of the app,
+    /// across the instances made for each account.
+    private static let settled = Settled()
 
-    private final class Misfits: @unchecked Sendable {
+    private final class Settled: @unchecked Sendable {
         private let lock = NSLock()
-        private var byStore: [String: Set<String>] = [:]
-        /// Nil until the store has been read in full once in this run:
-        /// the first quick pass then settles it only if all fits.
-        func value(for key: String) -> Set<String> { lock.withLock { byStore[key] ?? [] } }
-        func set(_ value: Set<String>, for key: String) { lock.withLock { byStore[key] = value } }
+        private var misfitsByStore: [String: Set<String>] = [:]
+        private var excludedByStore: [String: Int] = [:]
+        func misfits(for key: String) -> Set<String> { lock.withLock { misfitsByStore[key] ?? [] } }
+        func setMisfits(_ value: Set<String>, for key: String) { lock.withLock { misfitsByStore[key] = value } }
+        func excluded(for key: String) -> Int { lock.withLock { excludedByStore[key] ?? 0 } }
+        func setExcluded(_ value: Int, for key: String) { lock.withLock { excludedByStore[key] = value } }
     }
     private let pageSize: Int
     private let now: @Sendable () -> Date
@@ -108,17 +109,31 @@ public actor LibrarySync {
 
         for library in libraries where !library.isPodcast {
             try Task.checkCancellation()
+            let key = database.url.path + "|" + library.id
             let readAll = try await syncBooks(libraryID: library.id, service: service, full: full, report: &report, onProgress: onProgress)
             if !readAll {
                 // Before the series are built, so they are built from
                 // the books as they now are.
-                let here = changedBooks.filter { $0.libraryId == library.id && $0.mediaType == "book" }
-                try database.upsertBooks(here)
-                report.booksUpserted += here.count
+                let inLibrary = changedBooks.filter { $0.libraryId == library.id }
+                if !inLibrary.isEmpty {
+                    let local = try database.bookIDs(libraryID: library.id)
+                    let kept = inLibrary.filter(\.isLibraryBook)
+                    let newlyKept = kept.filter { !local.contains($0.id) }.count
+                    try database.upsertBooks(kept)
+                    report.booksUpserted += kept.count
+                    let dropped = inLibrary.filter { !$0.isLibraryBook && local.contains($0.id) }.map(\.id)
+                    if !dropped.isEmpty {
+                        try database.deleteBooks(ids: dropped)
+                        report.booksDeleted += dropped.count
+                    }
+                    let delta = dropped.count - newlyKept
+                    if delta != 0 {
+                        Self.settled.setExcluded(max(0, Self.settled.excluded(for: key) + delta), for: key)
+                    }
+                }
             }
             var misfit = try await syncGroups(libraryID: library.id, service: service)
-            let key = database.url.path + "|" + library.id
-            if !readAll, misfit != Self.settledMisfits.value(for: key) {
+            if !readAll, misfit != Self.settled.misfits(for: key) {
                 // The server's series do not fit the books stored here,
                 // and not in the way they failed to after the last full
                 // read: a book was changed since (matched, moved to
@@ -127,9 +142,9 @@ public actor LibrarySync {
                 // the series built anew.
                 _ = try await syncBooks(libraryID: library.id, service: service, full: true, report: &report, onProgress: onProgress)
                 misfit = try await syncGroups(libraryID: library.id, service: service)
-                Self.settledMisfits.set(misfit, for: key)
+                Self.settled.setMisfits(misfit, for: key)
             } else if readAll {
-                Self.settledMisfits.set(misfit, for: key)
+                Self.settled.setMisfits(misfit, for: key)
             }
             report.librariesSynced += 1
         }
@@ -162,26 +177,30 @@ public actor LibrarySync {
         let needsFullPass = full || !state.isComplete
             || state.lastFullReconcile.map { now().timeIntervalSince($0) > Self.fullPassInterval } ?? true
 
+        let key = database.url.path + "|" + libraryID
         var newestSeen = state.cursor
-        var seenIDs = Set<String>()
+        var seenPlayableIDs = Set<String>()
+        var seenRawCount = 0
         var page = 0
         var total = 0
         var quickUpserts = 0
+        var freshExcluded = 0
         var settledByFirstLook = false
         if state.isComplete, !needsFullPass, firstLook < pageSize {
             let response = try await service.itemsPage(libraryId: libraryID, limit: firstLook, page: 0)
-            let items = response.results.filter { $0.mediaType == "book" }
-            let fresh = items.filter { $0.addedAt > state.cursor }
-            // Settled when a book already here is among them, or the
-            // library has no more than these. With every one of them
-            // new there may be more behind: read on in full pages
-            // below, which take these again.
-            if fresh.count < items.count || response.results.count < firstLook {
+            let freshAll = response.results.filter { $0.addedAt > state.cursor }
+            // Settled when an item already accounted for is among them, or
+            // the library has no more than these. With every one of them
+            // new there may be more behind: read on in full pages below,
+            // which take these again.
+            if freshAll.count < response.results.count || response.results.count < firstLook {
+                let freshKept = freshAll.filter(\.isLibraryBook)
+                freshExcluded = freshAll.count - freshKept.count
                 total = response.total
-                newestSeen = max(newestSeen, items.map(\.addedAt).max() ?? 0)
-                try database.upsertBooks(fresh)
-                report.booksUpserted += fresh.count
-                quickUpserts += fresh.count
+                newestSeen = max(newestSeen, response.results.map(\.addedAt).max() ?? 0)
+                try database.upsertBooks(freshKept)
+                report.booksUpserted += freshKept.count
+                quickUpserts += freshKept.count
                 settledByFirstLook = true
             }
         }
@@ -189,23 +208,26 @@ public actor LibrarySync {
             try Task.checkCancellation()
             let response = try await service.itemsPage(libraryId: libraryID, limit: pageSize, page: page)
             total = response.total
-            let items = response.results.filter { $0.mediaType == "book" }
-            for item in response.results { seenIDs.insert(item.id) }
-            newestSeen = max(newestSeen, items.map(\.addedAt).max() ?? 0)
+            let items = response.results.filter(\.isLibraryBook)
+            seenRawCount += response.results.count
+            for item in items { seenPlayableIDs.insert(item.id) }
+            newestSeen = max(newestSeen, response.results.map(\.addedAt).max() ?? 0)
 
             if state.isComplete && !needsFullPass {
-                // Incremental: keep the books added since the cursor and
-                // stop at the first one that was not.
-                let fresh = items.filter { $0.addedAt > state.cursor }
-                try database.upsertBooks(fresh)
-                report.booksUpserted += fresh.count
-                quickUpserts += fresh.count
-                if fresh.count < items.count { break pages }
+                // Incremental: keep the library books added since the
+                // cursor and stop at the first item that was not.
+                let freshAll = response.results.filter { $0.addedAt > state.cursor }
+                let freshKept = freshAll.filter(\.isLibraryBook)
+                freshExcluded += freshAll.count - freshKept.count
+                try database.upsertBooks(freshKept)
+                report.booksUpserted += freshKept.count
+                quickUpserts += freshKept.count
+                if freshAll.count < response.results.count { break pages }
             } else {
                 try database.upsertBooks(items)
                 report.booksUpserted += items.count
                 if !state.isComplete, total > 0 {
-                    onProgress(min(Double(seenIDs.count) / Double(total), 1))
+                    onProgress(min(Double(seenRawCount) / Double(total), 1))
                 }
             }
 
@@ -213,21 +235,26 @@ public actor LibrarySync {
             if response.results.count < pageSize || page * pageSize >= total { break }
         }
 
-        if !needsFullPass, try database.bookIDs(libraryID: libraryID).count != total {
-            // The server has more or fewer books than are here: one was
-            // added in a way the pass above did not see, or removed.
-            // Everything is read again, now.
+        let expectedExcluded = Self.settled.excluded(for: key) + freshExcluded
+        if !needsFullPass, try database.bookIDs(libraryID: libraryID).count + expectedExcluded != total {
+            // The server has more or fewer items than are accounted for:
+            // one was added in a way the pass above did not see, or
+            // removed. Everything is read again, now.
             // (Not counted twice: the full pass counts every book.)
             report.booksUpserted -= quickUpserts
             return try await syncBooks(libraryID: libraryID, service: service, full: true, report: &report, onProgress: onProgress)
         }
         if needsFullPass {
-            // Every id the server has was seen above; the rest are gone.
+            // Every playable id the server has was seen above; the rest
+            // are gone (or no longer carry audio).
             let local = try database.bookIDs(libraryID: libraryID)
-            let removed = Array(local.subtracting(seenIDs))
+            let removed = Array(local.subtracting(seenPlayableIDs))
             try database.deleteBooks(ids: removed)
             report.booksDeleted += removed.count
+            Self.settled.setExcluded(max(0, total - seenPlayableIDs.count), for: key)
             state.lastFullReconcile = now()
+        } else if freshExcluded > 0 {
+            Self.settled.setExcluded(expectedExcluded, for: key)
         }
         state.cursor = newestSeen
         state.isComplete = true
@@ -249,12 +276,12 @@ public actor LibrarySync {
     private func syncGroups(libraryID: String, service: LibraryService) async throws -> Set<String> {
         let listMark = try database.listEditMark()
         async let filterCall = service.filterData(libraryId: libraryID)
-        async let collectionsCall = service.lists(.collection, libraryID: libraryID)
-        async let playlistsCall = service.lists(.playlist, libraryID: libraryID)
+        async let collectionsCall = fetchLists(.collection, libraryID: libraryID, service: service)
+        async let playlistsCall = fetchLists(.playlist, libraryID: libraryID, service: service)
         let filter = try await filterCall
         // A kind that could not be fetched is left as it was, not emptied.
-        let collections = try? await collectionsCall
-        let playlists = try? await playlistsCall
+        let collections = await collectionsCall
+        let playlists = await playlistsCall
 
         let books = try database.books(libraryID: libraryID)
         let stale = Self.misfit(of: books, against: filter.series ?? [])
@@ -266,6 +293,19 @@ public actor LibrarySync {
         if let collections { try database.replaceServerLists(libraryID: libraryID, kind: .collection, collections, keeping: edited) }
         if let playlists { try database.replaceServerLists(libraryID: libraryID, kind: .playlist, playlists, keeping: edited) }
         return stale
+    }
+
+    private func fetchLists(_ kind: BookList.Kind, libraryID: String, service: LibraryService) async -> [ServerList]? {
+        do {
+            return try await service.lists(kind, libraryID: libraryID)
+        } catch {
+            if !Task.isCancelled {
+                let label = kind == .collection ? "Collections" : "Playlists"
+                Self.log.error("\(label, privacy: .public) sync failed: \(error.localizedDescription, privacy: .public)")
+                DiagnosticsLog.shared.record("\(label) sync failed: \(error.localizedDescription)")
+            }
+            return nil
+        }
     }
 
     /// The server lists a series for every book that names one, so its
@@ -285,7 +325,7 @@ public actor LibrarySync {
         var members: [String: [SeriesBook]] = [:]
         var firstAdded: [String: Int64] = [:]
         let known = Set(named.map { SeriesNameParser.key($0.name) })
-        for book in books {
+        for book in books where book.isPlayableAudiobook {
             for membership in book.seriesMemberships(known: known) {
                 let key = SeriesNameParser.key(membership.name)
                 members[key, default: []].append(SeriesBook(bookID: book.id, sequence: membership.sequence))
@@ -309,7 +349,7 @@ public actor LibrarySync {
     public static func authors(from named: [LibraryFilterData.Named], books: [LibraryItem], libraryID: String) -> [AuthorEntry] {
         var counts: [String: Int] = [:]
         var lastFirst: [String: String] = [:]
-        for book in books {
+        for book in books where book.isLibraryBook {
             let names = book.authorName.components(separatedBy: ", ").filter { !$0.isEmpty }
             let lf = book.media.metadata.authorNameLF?.components(separatedBy: ", ")
             for (index, name) in names.enumerated() {

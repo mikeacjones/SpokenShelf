@@ -20,7 +20,7 @@ public struct SeriesReading {
     private let progress: [String: MediaProgress]
 
     public init(series: SeriesEntry, books present: [LibraryItem], progress: [String: MediaProgress]) {
-        let byID = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let byID = Dictionary(present.filter(\.isPlayableAudiobook).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         seriesID = series.id
         books = series.books.compactMap { byID[$0.bookID] }
         var labels: [String: String] = [:]

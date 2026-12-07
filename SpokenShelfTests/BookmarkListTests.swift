@@ -7,7 +7,7 @@ final class BookmarkListTests: XCTestCase {
     private func item(id: String, title: String, library: String = "lib") throws -> ShelfCore.LibraryItem {
         let object: [String: Any] = [
             "id": id, "libraryId": library, "mediaType": "book", "addedAt": 0,
-            "media": ["id": "m-\(id)", "metadata": ["title": title, "authorName": "An Author"]],
+            "media": ["id": "m-\(id)", "duration": 3600, "metadata": ["title": title, "authorName": "An Author"]],
         ]
         return try JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: object))
     }

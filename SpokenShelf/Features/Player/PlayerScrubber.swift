@@ -48,7 +48,7 @@ struct PlayerScrubber: View {
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                guard !model.isPlayerLocked else { return }
+                                guard !model.isPlayerLocked, player.state != .loading else { return }
                                 withAnimation(.easeOut(duration: 0.1)) {
                                     dragFraction = min(max(value.location.x / max(geo.size.width, 1), 0), 1)
                                 }
@@ -92,7 +92,7 @@ struct PlayerScrubber: View {
             // covers the book: said once either way.
             .accessibilityValue("\(TimeFormat.spoken(position - range.start)) in, \(TimeFormat.spoken(left)) left\(time.note(for: itemID).map { " \($0)" } ?? "")")
             .accessibilityAdjustableAction { direction in
-                guard !model.isPlayerLocked else { return }
+                guard !model.isPlayerLocked, player.state != .loading else { return }
                 switch direction {
                 case .increment: player.seek(to: range.clamp(player.currentTime + player.skipForwardInterval), cause: .scrub)
                 case .decrement: player.seek(to: range.clamp(player.currentTime - player.skipBackInterval), cause: .scrub)

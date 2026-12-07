@@ -236,9 +236,10 @@ final class ThemeTests: XCTestCase {
 
     // MARK: Cover preloading
 
-    private func book(_ id: String) -> ShelfCore.LibraryItem {
-        let json: [String: Any] = ["id": id, "libraryId": "lib", "mediaType": "book", "addedAt": 0,
-                                   "media": ["id": "m\(id)", "duration": 10, "metadata": ["title": "Book \(id)", "authorName": "A"]]]
+    private func book(_ id: String, coverPath: String? = "/metadata/items/cover.jpg") -> ShelfCore.LibraryItem {
+        var media: [String: Any] = ["id": "m\(id)", "duration": 10, "metadata": ["title": "Book \(id)", "authorName": "A"]]
+        if let coverPath { media["coverPath"] = coverPath }
+        let json: [String: Any] = ["id": id, "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": media]
         return try! JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
@@ -272,6 +273,17 @@ final class ThemeTests: XCTestCase {
         LibraryService.coverBase = nil
         XCTAssertTrue(CoverPreloader.requests(shelves: [[book("2")]], library: [book("3")],
                                               libraryIsGrid: false, gridWidth: nil, scale: 3).isEmpty)
+    }
+
+    func test_preloadSkipsBooksWithoutACover() {
+        LibraryService.coverBase = URL(string: "https://example.test")
+        let requests = CoverPreloader.requests(
+            shelves: [[book("coverless", coverPath: nil), book("empty", coverPath: ""), book("with-cover")]],
+            library: [book("l-coverless", coverPath: nil)],
+            libraryIsGrid: false, gridWidth: nil, scale: 3
+        )
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(requests[0].url.path.hasSuffix("/api/items/with-cover/cover"))
     }
 
     func test_gridCellWidthIsRemembered() {

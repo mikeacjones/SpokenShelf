@@ -70,7 +70,7 @@ final class LiveUpdates {
     /// since being called usually means the network just came back. Safe
     /// to call whenever the app might want updates.
     func start() {
-        guard let model, !model.isDemo, case .signedIn(let user) = model.auth.state, user.id != "offline" else { return stop() }
+        guard let model, !model.isDemo, case .signedIn(let user) = model.auth.state, !user.isOfflinePlaceholder else { return stop() }
         let target = model.auth.client.baseURL
         let auth = model.auth
         let headers = auth.serverStore.customHeaders
@@ -168,10 +168,6 @@ final class LiveUpdates {
             let refresh: Refresh = ids.isEmpty ? .quick : ids.count > Self.manyBooks ? .everything : .books(ids)
             if refresh == .everything { self.lastReadOfEverything = .now }
             if let refreshLibrary = self.refreshLibrary { return await refreshLibrary(refresh) }
-            // A changed book may have a new cover at the old address.
-            if case .books = refresh {
-                for id in ids { LibraryService.coverChanged(for: id, in: model.defaults) }
-            }
             await model.cache.refresh(service: model.service, full: refresh == .everything, changed: refresh == .everything ? [] : ids)
             model.showLoadedBookAsTheLibraryHasIt()
             model.bookLists.refresh()

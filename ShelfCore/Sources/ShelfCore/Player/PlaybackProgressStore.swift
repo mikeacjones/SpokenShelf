@@ -223,6 +223,14 @@ public final class PlaybackProgressStore {
         persist()
     }
 
+    /// Removes all saved progress records and sent-place notes.
+    public func eraseAll() {
+        records = [:]
+        notes = Notes()
+        try? FileManager.default.removeItem(at: metadataURL)
+        try? FileManager.default.removeItem(at: notesURL)
+    }
+
     public nonisolated static func nowMillis() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1000)
     }

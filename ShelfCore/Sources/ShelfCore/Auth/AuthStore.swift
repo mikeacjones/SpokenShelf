@@ -76,6 +76,15 @@ public final class AuthStore {
         return client
     }
 
+    /// Reads `/status` to discover which sign-in methods the server offers and
+    /// any custom OpenID button label. Falls back to `.default` if the address
+    /// is invalid or `/status` cannot be reached so local sign-in stays usable.
+    public func serverAuthOptions(url: String) async -> ServerAuthOptions {
+        guard let base = ServerConfig.normalize(url) else { return .default }
+        let config = ServerConfig(url: base.absoluteString, username: "")
+        return (try? await bareClient(config).get("/status")) ?? .default
+    }
+
     public func restore() async {
         guard let token, !token.isEmpty, serverStore.config.baseURL != nil else {
             // No session, but the account is still here: the server ended
@@ -132,13 +141,13 @@ public final class AuthStore {
     /// use on screen while something else asks it to restore, and a
     /// server that does not answer that once has not unsaid who they are.
     private func openWithoutServer() {
-        if case .signedIn(let user) = state, user.id != "offline" { return }
+        if case .signedIn(let user) = state, !user.isOfflinePlaceholder { return }
         state = .signedIn(user: offlineUser)
     }
 
     private var offlineUser: AuthUser {
         let username = serverStore.config.username.trimmingCharacters(in: .whitespacesAndNewlines)
-        return AuthUser(id: "offline", username: username.isEmpty ? "Offline" : username, type: nil)
+        return AuthUser(id: AuthUser.offlinePlaceholderID, username: username.isEmpty ? "Offline" : username, type: nil)
     }
 
     public func signIn(url: String, username: String, password: String) async {
@@ -261,7 +270,7 @@ public final class AuthStore {
     /// on a known user (live updates, the account's label) can start
     /// without a relaunch.
     public func confirmUser() async {
-        guard case .signedIn(let user) = state, user.id == "offline", !sessionEnded, token != nil else { return }
+        guard case .signedIn(let user) = state, user.isOfflinePlaceholder, !sessionEnded, token != nil else { return }
         if let known: AuthUser = try? await client.get("/api/me") { state = .signedIn(user: known) }
     }
 

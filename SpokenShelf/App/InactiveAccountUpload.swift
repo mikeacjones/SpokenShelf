@@ -91,7 +91,7 @@ enum InactiveAccountUpload {
         // Signed in, and by the server's word: an account opened
         // without its server (the stand-in user) cannot be sent to now,
         // and trying would only wait out another timeout.
-        guard case .signedIn(let user) = auth.state, user.id != "offline", !auth.sessionEnded, upload.mayContinue() else { return false }
+        guard case .signedIn(let user) = auth.state, !user.isOfflinePlaceholder, !auth.sessionEnded, upload.mayContinue() else { return false }
         await upload.send()
         return true
     }

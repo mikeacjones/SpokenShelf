@@ -570,13 +570,44 @@ final class SleepTimerTests: XCTestCase {
     func test_automaticStartOnlyInsideTheWindow() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
+        let scheduled = SleepTimer(shake: shake, now: { [unowned self] in self.clock }, calendar: calendar)
+        scheduled.host = host
+        scheduled.autoStart = .init(enabled: true, startMinute: 22 * 60, endMinute: 6 * 60, minutes: 20)
+
         clock = calendar.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: 23))!
-        timer.armIfInWindow(enabled: true, startMinute: 22 * 60, endMinute: 6 * 60, defaultMinutes: 20, calendar: calendar)
-        XCTAssertTrue(timer.isActive)
-        timer.cancel()
+        XCTAssertFalse(scheduled.playerWillResume())
+        XCTAssertTrue(scheduled.isActive)
+        if case .duration(_, let minutes) = scheduled.mode {
+            XCTAssertEqual(minutes, 20)
+        } else {
+            XCTFail("expected duration mode")
+        }
+
+        // An existing timer is not overwritten when resuming inside the window.
+        scheduled.start(minutes: 45)
+        _ = scheduled.playerWillResume()
+        if case .duration(_, let minutes) = scheduled.mode {
+            XCTAssertEqual(minutes, 45)
+        } else {
+            XCTFail("expected existing timer to remain")
+        }
+
+        // After firing with rewindAfterSleep, resuming inside the window both
+        // places the position (avoiding a second smart rewind) and re-arms.
+        host.currentTime = 1000
+        scheduled.rewindAfterSleep = 300
+        scheduled.start(minutes: 1)
+        clock = clock.addingTimeInterval(61)
+        scheduled.tick()
+        XCTAssertFalse(scheduled.isActive)
+        clock = clock.addingTimeInterval(30)
+        XCTAssertTrue(scheduled.playerWillResume(), "sleep timer still reports it placed the resume position")
+        XCTAssertTrue(scheduled.isActive, "and re-arms inside the nightly window")
+        scheduled.cancel()
+
         clock = calendar.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: 12))!
-        timer.armIfInWindow(enabled: true, startMinute: 22 * 60, endMinute: 6 * 60, defaultMinutes: 20, calendar: calendar)
-        XCTAssertFalse(timer.isActive)
+        _ = scheduled.playerWillResume()
+        XCTAssertFalse(scheduled.isActive)
         XCTAssertTrue(SleepTimer.isInWindow(calendar.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: 3))!, start: 1320, end: 360, calendar: calendar))
     }
 
@@ -584,6 +615,30 @@ final class SleepTimerTests: XCTestCase {
         timer.start(minutes: 1)
         advance(61)
         XCTAssertTrue(timer.endedPlaybackRecently())
+    }
+
+    func test_chapterTimerReconcilesWhenBookChaptersChangeOrDisappear() {
+        host.chapterEnds = [600, 1200, 1800, 2400]
+        host.currentTime = 100
+        timer.start(chapters: 4)
+        XCTAssertEqual(timer.chaptersLeft, 4)
+
+        // Switching to a book with fewer remaining chapters clamps the count.
+        host.chapterEnds = [600, 1200]
+        host.currentTime = 0
+        timer.playerDidLoadBook()
+        XCTAssertEqual(timer.chaptersLeft, 2)
+
+        // Switching to a chapterless book clears the chapter timer cleanly.
+        host.chapterEnds = nil
+        host.currentChapterEnd = nil
+        timer.playerDidLoadBook()
+        XCTAssertEqual(timer.mode, .off)
+        XCTAssertFalse(timer.isActive)
+
+        // Starting a chapter timer on a chapterless book does not leave it armed.
+        timer.startEndOfChapter()
+        XCTAssertEqual(timer.mode, .off)
     }
 }
 

@@ -221,7 +221,7 @@ private struct SeriesPrimaryAction: View {
                 .disabled(!playable)
                 .accessibilityIdentifier("series.primary")
                 if !playable {
-                    Text(model.notPlayableNote)
+                    Text(model.notPlayableNote(for: target.item))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

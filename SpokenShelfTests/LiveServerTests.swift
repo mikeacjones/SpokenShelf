@@ -127,7 +127,7 @@ final class LiveServerTests: XCTestCase {
             throw XCTSkip("Set SPOKENSHELF_LIVE_SSO_USER to run single sign-on tests")
         }
         let auth = AuthStore(keychain: keychain, serverStore: ServerConfigStore(keychain: keychain))
-        let offered = await auth.serverOffersOpenID(url: creds.url)
+        let offered = await auth.serverAuthOptions(url: creds.url).allowsOpenID
         XCTAssertTrue(offered, "the server lists OpenID")
         let browser = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
         await auth.signInWithOpenID(url: creds.url) { page in

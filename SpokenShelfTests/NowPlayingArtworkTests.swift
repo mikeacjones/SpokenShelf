@@ -111,4 +111,49 @@ final class NowPlayingArtworkTests: XCTestCase {
         await eventually("loaded") { loader.image != nil }
         XCTAssertEqual(fetched.count, 2, "one fetch and its one retry, however often the surfaces refresh")
     }
+
+    func test_anUpdatedCoverVersionForTheSameBookReplacesTheStaleImage() async {
+        let oldPic = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { _ in }
+        let newPic = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        let loader = NowPlayingArtworkLoader(
+            cached: { [unowned self] in self.inCache[$0] },
+            fetch: { [unowned self] url in
+                self.fetched.append(url)
+                return url.query?.contains("ts=v2") == true ? newPic : oldPic
+            }
+        )
+        let homeV1 = URL(string: "http://192.168.1.10:13378/api/items/b1/cover?ts=v1")!
+        let awayV1 = URL(string: "https://books.example.com/api/items/b1/cover?ts=v1")!
+        let awayV2 = URL(string: "https://books.example.com/api/items/b1/cover?ts=v2")!
+
+        loader.load(bookID: "b1", url: homeV1) { self.loads += 1 }
+        await eventually("v1 loaded") { loader.image === oldPic }
+
+        // Address change with the same version keeps the cover without refetching.
+        loader.load(bookID: "b1", url: awayV1) { self.loads += 1 }
+        XCTAssertTrue(loader.image === oldPic)
+        XCTAssertEqual(fetched, [homeV1])
+
+        // Updated cover version invalidates stale artwork and fetches the new cover.
+        loader.load(bookID: "b1", url: awayV2) { self.loads += 1 }
+        await eventually("v2 loaded") { loader.image === newPic }
+        XCTAssertEqual(fetched, [homeV1, awayV2])
+        XCTAssertEqual(loads, 2)
+    }
+
+    func test_removingACoverClearsTheArtworkInHandAndAddingOneLaterLoadsIt() async {
+        let loader = makeLoader()
+        let v1 = URL(string: "https://books.example.com/api/items/b1/cover?ts=v1")!
+        let v2 = URL(string: "https://books.example.com/api/items/b1/cover?ts=v2")!
+
+        loader.load(bookID: "b1", url: v1) { self.loads += 1 }
+        await eventually("loaded") { loader.image != nil }
+
+        loader.load(bookID: "b1", url: nil) { self.loads += 1 }
+        XCTAssertNil(loader.image, "removing a book's cover clears stale Now Playing artwork")
+
+        loader.load(bookID: "b1", url: v2) { self.loads += 1 }
+        await eventually("new cover loaded") { loader.image != nil }
+        XCTAssertEqual(fetched, [v1, v2])
+    }
 }

@@ -11,10 +11,20 @@ public struct AppLifecycle: Sendable {
     public var didEnterBackground: Notification.Name
     /// Not every platform announces termination.
     public var willTerminate: Notification.Name?
+    /// Asks the system for background execution time across a short transition
+    /// (such as finishing one book and starting the next). Returns a closure
+    /// that ends the assertion; safe to call more than once.
+    public var beginBackgroundTask: (@MainActor @Sendable (String) -> @MainActor () -> Void)?
 
-    public init(didBecomeActive: Notification.Name, didEnterBackground: Notification.Name, willTerminate: Notification.Name?) {
+    public init(
+        didBecomeActive: Notification.Name,
+        didEnterBackground: Notification.Name,
+        willTerminate: Notification.Name?,
+        beginBackgroundTask: (@MainActor @Sendable (String) -> @MainActor () -> Void)? = nil
+    ) {
         self.didBecomeActive = didBecomeActive
         self.didEnterBackground = didEnterBackground
         self.willTerminate = willTerminate
+        self.beginBackgroundTask = beginBackgroundTask
     }
 }

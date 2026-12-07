@@ -37,15 +37,17 @@ struct ConnectionTest: View {
             }
         }
         .onChange(of: address) { _, _ in result = nil }
+        .onChange(of: headers) { _, _ in result = nil }
     }
 
     private func test() async {
         isTesting = true
         let tested = address
-        let outcome = await ServerProbe().check(tested, headers: headers)
+        let testedHeaders = headers
+        let outcome = await ServerProbe().check(tested, headers: testedHeaders)
         isTesting = false
-        // Edited while the test ran: the answer is about another address.
-        guard tested == address else { return }
+        // Edited while the test ran: the answer is about another address or header set.
+        guard tested == address, testedHeaders == headers else { return }
         result = outcome
         UIAccessibility.post(notification: .announcement, argument: outcome.message)
     }

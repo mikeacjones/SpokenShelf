@@ -737,6 +737,46 @@ final class OfflineAuthTests: XCTestCase {
         XCTAssertEqual(keychain.get(Keychain.Key.username), "mjones", "kept to prefill the login form")
         await fulfillment(of: [loggedOut], timeout: 2)
     }
+
+    func test_passwordlessAccountCanSignInAndSignInAgainWithEmptyPassword() async throws {
+        OfflineURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/login": return (200, Self.loginJSON(access: "access-1", refresh: "refresh-1"))
+            default: return (200, Self.meJSON)
+            }
+        }
+        let (auth, keychain) = try makeAuth(seed: false)
+        auth.keepsAccountWhenSessionEnds = true
+
+        await auth.signIn(url: "https://offline.example.com", username: "mjones", password: "")
+
+        guard case .signedIn(let user) = auth.state else {
+            return XCTFail("Expected passwordless sign-in to succeed: \(auth.lastError ?? "")")
+        }
+        XCTAssertEqual(user.username, "mjones")
+        let signInBody = try XCTUnwrap(OfflineURLProtocol.receivedBodies.last)
+        let signInPayload = try XCTUnwrap(try JSONSerialization.jsonObject(with: signInBody) as? [String: String])
+        XCTAssertEqual(signInPayload["username"], "mjones")
+        XCTAssertEqual(signInPayload["password"], "")
+
+        // End the session, then sign in again with an empty password.
+        OfflineURLProtocol.handler = { _ in (401, Data()) }
+        await auth.restore()
+        XCTAssertTrue(auth.sessionEnded)
+
+        OfflineURLProtocol.handler = { request in
+            request.url?.path == "/login" ? (200, Self.loginJSON(access: "access-2", refresh: "refresh-2")) : (200, Self.meJSON)
+        }
+        await auth.signInAgain(password: "")
+
+        XCTAssertFalse(auth.sessionEnded)
+        XCTAssertEqual(auth.token, "access-2")
+        XCTAssertEqual(keychain.get(Keychain.Key.password), "")
+        let signInAgainBody = try XCTUnwrap(OfflineURLProtocol.receivedBodies.last)
+        let signInAgainPayload = try XCTUnwrap(try JSONSerialization.jsonObject(with: signInAgainBody) as? [String: String])
+        XCTAssertEqual(signInAgainPayload["username"], "mjones")
+        XCTAssertEqual(signInAgainPayload["password"], "")
+    }
 }
 
 @MainActor
@@ -922,6 +962,8 @@ final class PendingProgressSyncTests: XCTestCase {
         let service = LibraryService(client: offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "mjones"), token: "token"))
         let engine = PlayerEngine(service: { service }, tokenProvider: { "token" }, deviceID: "device")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent(UUID().uuidString))
+        let clip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
+        engine.localURLResolver = { _ in clip }
         let item = try JSONDecoder().decode(LibraryItem.self, from: Self.bookJSON)
         await engine.load(item: item)
         XCTAssertEqual(engine.state, .ready)

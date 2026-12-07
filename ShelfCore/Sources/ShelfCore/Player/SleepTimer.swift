@@ -48,6 +48,23 @@ public final class SleepTimer {
         case endOfBook
     }
 
+    /// Nightly automatic sleep timer schedule: arms a duration timer when
+    /// playback starts or resumes inside the window, unless a timer is
+    /// already active.
+    public struct AutoStart: Equatable, Sendable {
+        public var enabled: Bool
+        public var startMinute: Int
+        public var endMinute: Int
+        public var minutes: Int
+
+        public init(enabled: Bool = false, startMinute: Int = 22 * 60, endMinute: Int = 6 * 60, minutes: Int = 30) {
+            self.enabled = enabled
+            self.startMinute = startMinute
+            self.endMinute = endMinute
+            self.minutes = minutes
+        }
+    }
+
     public static let chapterCountRange = 1...9
 
     public static let fadeDuration: Double = 30
@@ -65,6 +82,7 @@ public final class SleepTimer {
     @ObservationIgnored public weak var host: SleepTimerHost?
     @ObservationIgnored private let shake: ShakeDetecting?
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private var fadeStartPosition: Double?
     /// The end of the chapter playback was last seen in, while counting
     /// chapters. A different end at the next tick means playback crossed
@@ -91,15 +109,17 @@ public final class SleepTimer {
     /// stops playback, for the listener who fell asleep before it ended.
     /// Zero goes back only to where the fade began.
     @ObservationIgnored public var rewindAfterSleep: TimeInterval = 0
+    @ObservationIgnored public var autoStart = AutoStart()
     /// Where playback stopped before `rewindAfterSleep` was applied. A
     /// listener who resumes inside the after-stop window was awake, and
     /// goes back here.
     @ObservationIgnored private var positionBeforeRewind: Double?
 
     /// - Parameter shake: Nil where no shake is listened for (the watch).
-    public init(shake: ShakeDetecting? = nil, now: @escaping () -> Date = Date.init) {
+    public init(shake: ShakeDetecting? = nil, now: @escaping () -> Date = Date.init, calendar: Calendar = .current) {
         self.shake = shake
         self.now = now
+        self.calendar = calendar
         shake?.onShake = { [weak self] in self?.handleShake() }
     }
 
@@ -139,20 +159,43 @@ public final class SleepTimer {
     /// Stops at the end of the chapter `chapters` from now, counting this
     /// one: 1 is the end of the current chapter.
     public func start(chapters: Int) {
+        if let host, host.currentChapterEnd == nil { return }
         let range = Self.chapterCountRange
         var count = min(max(chapters, range.lowerBound), range.upperBound)
         // No more than the book has left: asking for five in the last
         // chapter is the end of this chapter, and is shown as that.
         if let host {
-            var available = 1
-            while available < count, let next = host.chapterEnd(after: available), let before = host.chapterEnd(after: available - 1), next > before {
-                available += 1
-            }
-            count = min(count, available)
+            count = min(count, availableChapters(on: host, upTo: count))
         }
         begin(.chapters(left: count))
         trackedChapterEnd = host?.chapterEnd(after: 0)
         trackedPosition = host?.currentTime
+    }
+
+    private func availableChapters(on host: SleepTimerHost, upTo limit: Int) -> Int {
+        var available = 1
+        while available < limit,
+              let next = host.chapterEnd(after: available),
+              let before = host.chapterEnd(after: available - 1),
+              next > before {
+            available += 1
+        }
+        return available
+    }
+
+    /// The player finished loading a book. Reconciles an active chapter
+    /// timer against the loaded book's chapters, clearing it when the book
+    /// has none instead of leaving it permanently armed without firing.
+    public func playerDidLoadBook() {
+        guard case .chapters(let left) = mode, let host else { return }
+        guard host.currentChapterEnd != nil else {
+            cancel()
+            return
+        }
+        let clamped = min(left, availableChapters(on: host, upTo: left))
+        if clamped != left { mode = .chapters(left: clamped) }
+        trackedChapterEnd = host.chapterEnd(after: 0)
+        trackedPosition = host.currentTime
     }
 
     /// How many chapter ends are left before the timer stops playback, or
@@ -202,11 +245,13 @@ public final class SleepTimer {
         listenForShakeOnlyWhileItCounts()
     }
 
-    /// Arms the default timer when playback starts inside the nightly
-    /// window, unless a timer is already set.
-    public func armIfInWindow(enabled: Bool, startMinute: Int, endMinute: Int, defaultMinutes: Int, calendar: Calendar = .current) {
-        guard enabled, mode == .off, Self.isInWindow(now(), start: startMinute, end: endMinute, calendar: calendar) else { return }
-        start(minutes: defaultMinutes)
+    /// Arms the automatic timer when playback starts or resumes inside
+    /// the configured nightly window, unless a timer is already set.
+    private func armIfInWindow() {
+        guard autoStart.enabled, mode == .off,
+              Self.isInWindow(now(), start: autoStart.startMinute, end: autoStart.endMinute, calendar: calendar)
+        else { return }
+        start(minutes: autoStart.minutes)
     }
 
     /// True when `date` falls between two times of day; the window may
@@ -361,12 +406,19 @@ public final class SleepTimer {
     /// the position where the resume should start (so the player's own
     /// rewind after a pause is not added on top): back at the stopping
     /// point if the listener was plainly awake, or left at the rewound
-    /// position if they come back later.
+    /// position if they come back later. Also arms the automatic sleep
+    /// timer when resuming inside its configured window.
     public func playerWillResume() -> Bool {
-        guard positionBeforeRewind != nil else { return false }
-        undoRewindIfAwake()
-        positionBeforeRewind = nil
-        return true
+        let placed: Bool
+        if positionBeforeRewind != nil {
+            undoRewindIfAwake()
+            positionBeforeRewind = nil
+            placed = true
+        } else {
+            placed = false
+        }
+        armIfInWindow()
+        return placed
     }
 
     private func undoRewindIfAwake() {

@@ -56,7 +56,8 @@ public final class ServerConfigStore {
     }
 
     public func setCustomHeaders(_ headers: [String: String]) {
-        let cleaned = headers.filter { Self.isValidHeaderName($0.key) && !$0.value.contains("\n") }
+        let cleaned = headers.filter { Self.isValidHeaderName($0.key) && !$0.value.contains("\n") && !$0.value.contains("\r") }
+        guard cleaned != config.customHeaders else { return }
         if cleaned.isEmpty {
             keychain.delete(Keychain.Key.customHeaders)
         } else if let data = try? JSONEncoder().encode(cleaned), let raw = String(data: data, encoding: .utf8) {
@@ -104,10 +105,20 @@ public actor ServerAddressResolver {
         }
     }
 
-    public func localAddressAnswers(_ local: URL, token: String?, userID: String, headers: [String: String]) async -> Bool {
+    public func localAddressAnswers(
+        _ local: URL,
+        token: String?,
+        userID: String,
+        username: String? = nil,
+        headers: [String: String]
+    ) async -> Bool {
         guard let token, !token.isEmpty else { return false }
         let client = APIClient(baseURL: local, token: token, session: session, decoder: JSONDecoder(), encoder: JSONEncoder(), extraHeaders: headers)
         guard let me: AuthUser = try? await client.get("/api/me") else { return false }
-        return me.id == userID
+        if userID != AuthUser.offlinePlaceholderID { return me.id == userID }
+        guard let expected = username?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty else {
+            return false
+        }
+        return me.username.caseInsensitiveCompare(expected) == .orderedSame
     }
 }

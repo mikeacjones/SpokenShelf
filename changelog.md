@@ -6,6 +6,27 @@ title: SpokenShelf Changelog
 
 All notable user-facing changes to SpokenShelf.
 
+## 1.2.3 — 6 December 2026
+
+- **Sign-in & server setup:**
+  - Add custom HTTP headers under **Advanced → Custom Headers** on the sign-in screen before signing in; configured headers are also sent during OpenID Connect sign-in.
+  - Honour OpenID-only servers (hiding the username/password form), custom SSO button labels, and passwordless sign-in.
+  - Re-resolve local network server addresses automatically on foreground and sync, and handle servers hosted behind subdirectory paths cleanly.
+- **Playback & Now Playing:**
+  - Deactivate the audio session cleanly when paused, finished, or interrupted so other apps and AirPods reclaim focus promptly.
+  - Fall back automatically to server transcoding (HLS) when direct play fails.
+  - Keep background auto-advance alive when transitioning between books with the screen locked, and surface asynchronous playback errors with a retry option.
+  - Guard loading and slow seeks so skips and taps do not overwrite listening progress.
+  - Refresh Now Playing chapter metadata after skips and track boundaries, and re-arm the automatic sleep timer when resuming from the lock screen, headphones, CarPlay, or an audio interruption.
+- **Library, sync & downloads:**
+  - Preserve unsynced offline listening progress and retarget pending downloads when a server's address changes.
+  - Exclude ebook-only items from audiobook libraries, search results, and series progress.
+  - Flag missing or unavailable server items instead of failing silently.
+  - Stop repeated cover 404 requests for books without covers while refreshing cached covers when server artwork changes.
+  - Handle paginated and partially malformed collections cleanly during sync.
+  - Throttle multi-track downloads and batch download state persistence for smoother background transfers.
+- **Home Screen widget:** Apply desaturated accented rendering so cover artwork looks clean in clear and tinted Home Screen modes.
+
 ## 1.2.2 — 6 December 2026
 
 - **OpenID Connect (OIDC):** Switched the mobile sign-in redirect URI to `spokenshelf://oauth`. Server administrators using OIDC should add `spokenshelf://oauth` to their server's Allowed Mobile Redirect URIs.

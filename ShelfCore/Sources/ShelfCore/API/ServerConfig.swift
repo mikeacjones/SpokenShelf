@@ -48,6 +48,26 @@ public struct ServerConfig: Equatable, Sendable {
             normalized = "https://" + trimmed
         }
         guard let url = URL(string: normalized), url.host?.isEmpty == false else { return nil }
-        return url
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        comps.percentEncodedPath = strippingTrailingSlashes(comps.percentEncodedPath)
+        return comps.url ?? url
+    }
+
+    /// Strips any trailing `/` characters from a URL path component.
+    static func strippingTrailingSlashes(_ path: String) -> String {
+        var result = path
+        while result.hasSuffix("/") { result.removeLast() }
+        return result
+    }
+
+    /// Joins an API or asset path onto a server base URL without producing
+    /// double slashes when the base URL has a subdirectory with a trailing `/`.
+    public static func url(joining path: String, query: [URLQueryItem] = [], to baseURL: URL) -> URL? {
+        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+        let basePath = strippingTrailingSlashes(comps.path)
+        let trimmed = path.hasPrefix("/") ? path : "/" + path
+        comps.path = basePath + trimmed
+        if !query.isEmpty { comps.queryItems = query }
+        return comps.url
     }
 }

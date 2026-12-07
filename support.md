@@ -39,8 +39,9 @@ Yes. Enter the address as you would in a browser, for example
 Settings; SpokenShelf uses it whenever your server answers there.
 
 **My server is behind a reverse proxy that needs extra headers.**
-Add them under the server settings as custom headers. They are stored in the
-Keychain.
+Add them under Advanced, Custom Headers on the sign-in screen before signing in
+(they are also sent during OpenID sign-in), or manage them later in Settings
+under your server settings. They are stored in the Keychain.
 
 **My server uses single sign-on (OpenID / OIDC).**
 Add `spokenshelf://oauth` to your Audiobookshelf server's Allowed Mobile

@@ -35,9 +35,15 @@ public struct LoginUser: Decodable, Sendable {
 }
 
 public struct AuthUser: Decodable, Equatable, Sendable {
+    public static let offlinePlaceholderID = "offline"
+
     public let id: String
     public let username: String
     public let type: String?
+
+    /// True when this user is the local placeholder created while offline
+    /// or when a session ended without server verification.
+    public var isOfflinePlaceholder: Bool { id == Self.offlinePlaceholderID }
 
     public init(id: String, username: String, type: String?) {
         self.id = id

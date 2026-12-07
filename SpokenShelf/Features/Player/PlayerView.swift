@@ -71,6 +71,7 @@ struct PlayerView: View {
     private var controls: some View {
         VStack(spacing: Spacing.xl) {
             PlayerTitles()
+            PlaybackErrorBanner()
             VStack(spacing: Spacing.s) {
                 UndoChip()
                 PlayerScrubber()
@@ -236,6 +237,50 @@ private struct ChapterTitle: View {
     }
 }
 
+/// Shown whenever loading or streaming fails, cleared on retry or switching books.
+private struct PlaybackErrorBanner: View {
+    @Environment(AppModel.self) private var model
+    @Environment(PlayerEngine.self) private var player
+
+    var body: some View {
+        if let error = player.lastError {
+            HStack(spacing: Spacing.s) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(error)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let item = player.loadedItem {
+                    Button("Retry") {
+                        model.play(item)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("player.retry")
+                }
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.s)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.orange.opacity(0.14))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("player.error")
+            .onAppear {
+                UIAccessibility.post(notification: .announcement, argument: "Playback failed. \(error)")
+            }
+        }
+    }
+}
+
 /// "Back to 3:12:04" for 15 seconds after a jump.
 private struct UndoChip: View {
     @Environment(PlayerEngine.self) private var player
@@ -277,7 +322,7 @@ private struct TransportRow: View {
             }
             .accessibilityLabel("Skip back \(Int(player.skipBackInterval)) seconds")
             .accessibilityIdentifier("player.skipBack")
-            .disabled(model.isPlayerLocked)
+            .disabled(model.isPlayerLocked || player.state == .loading)
 
             PlayPauseButton(size: .large)
 
@@ -290,7 +335,7 @@ private struct TransportRow: View {
             }
             .accessibilityLabel("Skip forward \(Int(player.skipForwardInterval)) seconds")
             .accessibilityIdentifier("player.skipForward")
-            .disabled(model.isPlayerLocked)
+            .disabled(model.isPlayerLocked || player.state == .loading)
         }
         .buttonStyle(.plain)
     }

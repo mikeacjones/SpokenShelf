@@ -99,8 +99,8 @@ public final class URLSessionDownloadTransport: NSObject, DownloadTransport {
         super.init()
         let config = URLSessionConfiguration.background(withIdentifier: identifier)
         config.isDiscretionary = false
-        // Every file of every book is with the session at once; this is
-        // what keeps them to a few at a time.
+        // Caps TCP connections per host; DownloadManager.maxConcurrentTransfers
+        // enforces the concurrent task limit across HTTP/2 streams as well.
         config.httpMaximumConnectionsPerHost = Self.connectionsAtOnce
         config.sessionSendsLaunchEvents = true
         config.allowsCellularAccess = true // narrowed per request

@@ -89,7 +89,7 @@ public struct StartSessionRequest: Encodable, Sendable {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
     }
 
-    public static func ios(deviceId: String) -> StartSessionRequest {
+    public static func ios(deviceId: String, forceTranscode: Bool = false) -> StartSessionRequest {
         StartSessionRequest(
             deviceInfo: .init(
                 deviceId: deviceId,
@@ -100,7 +100,7 @@ public struct StartSessionRequest: Encodable, Sendable {
             ),
             supportedMimeTypes: ["audio/mp4", "audio/mpeg", "audio/x-m4a", "audio/aac"],
             mediaPlayer: "avfoundation",
-            forceTranscode: false,
+            forceTranscode: forceTranscode,
             forceDirectPlay: false
         )
     }

@@ -10,7 +10,10 @@ final class CoverImageCache {
     static let shared = CoverImageCache()
 
     private let memory = NSCache<NSURL, UIImage>()
-    private var inflight: [NSURL: Task<UIImage?, Never>] = [:]
+    private var inflight: [NSURL: Task<(UIImage?, Bool), Never>] = [:]
+    /// Canonical cover URLs (without `width`/`format`) that returned HTTP 404
+    /// this session, so repeated renders and preloads do not burst 404s.
+    private var missingCovers: Set<URL> = []
     private let diskDirectory: URL
     /// Set by the app: the session covers are fetched with (demo mode and
     /// custom headers plug in here).
@@ -27,6 +30,10 @@ final class CoverImageCache {
 
     func memoryHit(_ url: URL) -> UIImage? {
         memory.object(forKey: url as NSURL)
+    }
+
+    func isKnownMissing(_ url: URL) -> Bool {
+        missingCovers.contains(CoverURL.canonical(url))
     }
 
     /// Memory, then disk (this size or any other cached size of the same
@@ -46,34 +53,46 @@ final class CoverImageCache {
 
     func load(_ url: URL, maxPixel: CGFloat = 1200) async -> UIImage? {
         if let hit = memoryHit(url) { return hit }
+        let canonical = CoverURL.canonical(url)
+        if missingCovers.contains(canonical) { return nil }
         let key = url as NSURL
-        if let task = inflight[key] { return await task.value }
+        if let task = inflight[key] { return await task.value.0 }
         let disk = diskURL(for: url)
         let siblings = CoverURL.siblings(of: url).map(diskURL(for:))
         var request = URLRequest(url: url)
         for (name, value) in extraHeaders() { request.setValue(value, forHTTPHeaderField: name) }
         let session = self.session
-        let task = Task.detached(priority: .utility) { () -> UIImage? in
+        let task = Task.detached(priority: .utility) { () -> (UIImage?, Bool) in
             if let data = try? Data(contentsOf: disk), let image = Self.decode(data, maxPixel: maxPixel) {
                 Self.noteUse(of: disk)
-                return image
+                return (image, false)
             }
-            if let (data, response) = try? await session.data(for: request),
-               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-               let image = Self.decode(data, maxPixel: maxPixel) {
-                try? data.write(to: disk, options: .atomic)
-                return image
+            if let (data, response) = try? await session.data(for: request) {
+                let status = (response as? HTTPURLResponse)?.statusCode
+                if status == 404 { return (nil, true) }
+                if status.map({ (200..<300).contains($0) }) ?? true,
+                   let image = Self.decode(data, maxPixel: maxPixel) {
+                    try? data.write(to: disk, options: .atomic)
+                    return (image, false)
+                }
             }
-            // Offline: any other size of the same cover will do.
+            // Offline or transient error: any other size of the same cover will do.
             for sibling in siblings {
-                if let data = try? Data(contentsOf: sibling), let image = Self.decode(data, maxPixel: maxPixel) { return image }
+                if let data = try? Data(contentsOf: sibling), let image = Self.decode(data, maxPixel: maxPixel) {
+                    return (image, false)
+                }
             }
-            return nil
+            return (nil, false)
         }
         inflight[key] = task
-        let image = await task.value
+        let (image, notFound) = await task.value
         inflight.removeValue(forKey: key)
-        if let image { memory.setObject(image, forKey: key, cost: Self.cost(of: image)) }
+        if let image {
+            missingCovers.remove(canonical)
+            memory.setObject(image, forKey: key, cost: Self.cost(of: image))
+        } else if notFound {
+            missingCovers.insert(canonical)
+        }
         return image
     }
 
@@ -84,7 +103,9 @@ final class CoverImageCache {
     @discardableResult
     func preload(_ requests: [CoverRequest]) -> Task<Void, Never>? {
         var seen = Set<URL>()
-        let pending = requests.filter { memoryHit($0.url) == nil && inflight[$0.url as NSURL] == nil && seen.insert($0.url).inserted }
+        let pending = requests.filter {
+            memoryHit($0.url) == nil && !isKnownMissing($0.url) && inflight[$0.url as NSURL] == nil && seen.insert($0.url).inserted
+        }
         guard !pending.isEmpty else { return nil }
         return Task(priority: .utility) {
             var start = 0
@@ -160,6 +181,7 @@ final class CoverImageCache {
 
     func removeAll() {
         memory.removeAllObjects()
+        missingCovers.removeAll()
         try? FileManager.default.removeItem(at: diskDirectory)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
     }

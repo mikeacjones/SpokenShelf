@@ -538,26 +538,114 @@ final class DownloadManagerTests: XCTestCase {
 
     // MARK: Concurrency
 
-    func test_neverMoreThanThreeTransfersAtOnce() async throws {
-        let manager = await makeManager()
-        try start(manager, "a", parts: 7)
-        try start(manager, "b", parts: 2)
-        XCTAssertEqual(transport.active.count, 3)
-        XCTAssertEqual(store.record(for: "a")?.resolvedParts.map(\.state), [.downloading, .downloading, .downloading, .queued, .queued, .queued, .queued])
-        XCTAssertEqual(store.record(for: "b")?.status, .queued)
+    func test_defaultTransportBoundsConcurrentTransfers() {
+        let manager = DownloadManager(
+            store: store,
+            identifier: "tv.cruzjones.spokenshelf.tests.\(UUID().uuidString)"
+        )
+        XCTAssertEqual(manager.maxConcurrentTransfers, URLSessionDownloadTransport.connectionsAtOnce)
+    }
 
-        var finished = 0
+    private func trackMetadataWrites() -> () -> Int {
+        var writes = 0
+        store.writeMetadata = { data, url in
+            writes += 1
+            try data.write(to: url, options: .atomic)
+        }
+        return { writes }
+    }
+
+    func test_manyTrackBookRunsBoundedTransfersAndAdvancesAsEachFinishes() async throws {
+        let manager = await makeManager()
+        try start(manager, "long", parts: 96)
+        try start(manager, "next", parts: 2)
+        XCTAssertEqual(manager.activeTransferCount, 3)
+        XCTAssertEqual(transport.active.count, 3)
+        XCTAssertEqual(transport.started.map(\.tag.partIndex), [1, 2, 3])
+        XCTAssertEqual(store.record(for: "long")?.resolvedParts.filter { $0.state == .queued }.count, 93)
+        XCTAssertEqual(store.record(for: "next")?.status, .queued)
+
+        var completed = 0
         while let next = transport.active.keys.min() {
             transport.finish(next, bytes: 100)
-            finished += 1
+            completed += 1
+            XCTAssertLessThanOrEqual(manager.activeTransferCount, 3)
             XCTAssertLessThanOrEqual(transport.active.count, 3)
-            await settle()
         }
-        XCTAssertEqual(finished, 9)
+        XCTAssertEqual(completed, 98)
         XCTAssertEqual(transport.maxActive, 3)
-        XCTAssertEqual(store.record(for: "a")?.status, .completed)
-        XCTAssertEqual(store.record(for: "b")?.status, .completed)
-        _ = manager
+        XCTAssertEqual(transport.started.prefix(96).map(\.tag.partIndex), Array(1...96))
+        XCTAssertEqual(store.record(for: "long")?.status, .completed)
+        XCTAssertEqual(store.record(for: "next")?.status, .completed)
+    }
+
+    func test_enqueueingManyTrackBookPersistsOnce() async throws {
+        let manager = await makeManager()
+        let writeCount = trackMetadataWrites()
+        let beforeStart = writeCount()
+        try start(manager, "long", parts: 96)
+        XCTAssertEqual(writeCount() - beforeStart, 1, "enqueueing a multi-track book writes downloads.json once")
+
+        let reloaded = DownloadStore(directory: store.directory)
+        let saved = try XCTUnwrap(reloaded.record(for: "long"))
+        XCTAssertEqual(saved.status, .downloading)
+        XCTAssertEqual(saved.resolvedParts.prefix(3).map(\.state), [.downloading, .downloading, .downloading])
+        XCTAssertEqual(saved.resolvedParts.dropFirst(3).filter { $0.state == .queued }.count, 93)
+
+        let beforeFinish = writeCount()
+        transport.finish(try onlyTask("long", part: 1), bytes: 100)
+        XCTAssertEqual(writeCount() - beforeFinish, 1, "finishing a track and starting the next writes once")
+
+        let beforePause = writeCount()
+        manager.pause(id: "long", keepingResumeData: false)
+        XCTAssertEqual(writeCount() - beforePause, 1, "pausing writes once")
+
+        let beforeResume = writeCount()
+        manager.resume(id: "long")
+        XCTAssertEqual(writeCount() - beforeResume, 1, "resuming a multi-track book writes once")
+    }
+
+    func test_pausingAndCancellingManyTrackBookLeavesNoStuckTasks() async throws {
+        let manager = await makeManager()
+        let writeCount = trackMetadataWrites()
+        try start(manager, "long", parts: 96)
+        try start(manager, "next", parts: 2)
+
+        // Complete track 1 so tracks 2, 3, 4 are in flight and 5...96 are queued.
+        transport.finish(try onlyTask("long", part: 1), bytes: 100)
+        XCTAssertEqual(manager.activeTransferCount, 3)
+
+        // Pause "long": its 3 active transfers stop and "next" immediately takes the freed slots.
+        let beforePause = writeCount()
+        manager.pause(id: "long")
+        XCTAssertEqual(writeCount() - beforePause, 1, "pausing and promoting the next book writes once")
+        await waitUntil("resume data saved for paused active tracks") {
+            [2, 3, 4].allSatisfy { self.store.resumeData(recordID: "long", partIndex: $0) != nil }
+        }
+        XCTAssertEqual(store.record(for: "long")?.status, .paused)
+        XCTAssertFalse(transport.active.values.contains { $0.recordID == "long" })
+        XCTAssertEqual(store.record(for: "long")?.resolvedParts.filter { $0.state == .downloading }.count, 0)
+        XCTAssertEqual(store.record(for: "next")?.status, .downloading)
+
+        // Drain "next", then resume "long" and cancel it mid-flight (including immediately after pause).
+        for id in Array(transport.active.keys) { transport.finish(id, bytes: 100) }
+        XCTAssertEqual(store.record(for: "next")?.status, .completed)
+
+        manager.resume(id: "long")
+        XCTAssertEqual(manager.activeTransferCount, 3)
+        let activeBeforeCancel = Set(transport.active.keys)
+
+        let beforeCancel = writeCount()
+        manager.cancel(id: "long")
+        await settle()
+        XCTAssertEqual(writeCount() - beforeCancel, 1, "cancelling writes once")
+        XCTAssertEqual(manager.activeTransferCount, 0)
+        XCTAssertTrue(transport.active.isEmpty, "no active transfers remain")
+        XCTAssertTrue(activeBeforeCancel.isSubset(of: Set(transport.cancelled)), "every active transfer was cancelled")
+        XCTAssertEqual(store.record(for: "long")?.status, .paused)
+        XCTAssertEqual(store.record(for: "long")?.progress, 0)
+        XCTAssertFalse(store.hasResumeData(recordID: "long"))
+        XCTAssertEqual(store.record(for: "long")?.resolvedParts.filter { $0.state != .queued }.count, 0)
     }
 
     func test_pausingOneBookFreesItsSlotsForAnother() async throws {
@@ -788,6 +876,79 @@ final class DownloadManagerTests: XCTestCase {
         transport.finish(try onlyTask("book"), bytes: 1, status: 404)
         XCTAssertEqual(store.record(for: "book")?.status, .failed)
         manager.resume(id: "book")
+        transport.finish(try onlyTask("book"), bytes: 100)
+        XCTAssertEqual(store.record(for: "book")?.status, .completed)
+    }
+
+    // MARK: Server address changes
+
+    func test_resumingPausedDownloadAfterServerAddressChangeUsesCurrentBaseURLAndDropsStaleResumeData() async throws {
+        var baseURL = URL(string: "https://old.example.com/old-abs")!
+        let manager = await makeManager()
+        manager.serverBaseURL = { baseURL }
+        let bookParts = [
+            DownloadManager.PartRequest(
+                index: 1,
+                url: URL(string: "https://old.example.com/old-abs/api/items/book/file/1")!,
+                fileName: "book-1.mp3",
+                startOffset: 0,
+                duration: 10,
+                expectedBytes: 100
+            ),
+            DownloadManager.PartRequest(
+                index: 2,
+                url: URL(string: "https://old.example.com/old-abs/api/items/book/file/2")!,
+                fileName: "book-2.mp3",
+                startOffset: 10,
+                duration: 10,
+                expectedBytes: 100
+            ),
+        ]
+        manager.start(item: try item("book"), parts: bookParts, token: "token-1", allowsCellular: false)
+        transport.finish(try onlyTask("book", part: 1), bytes: 100)
+        let second = try onlyTask("book", part: 2)
+        transport.progress(second, written: 40, expected: 100)
+
+        manager.pause(id: "book")
+        await waitUntil("resume data saved") { self.store.resumeData(recordID: "book", partIndex: 2) != nil }
+
+        // Server moved to a new host, port, and subdirectory prefix with trailing slash.
+        baseURL = URL(string: "https://new.example.com:8443/books/")!
+        manager.resume(id: "book", token: "token-2")
+
+        let resumed = try XCTUnwrap(transport.started.last)
+        XCTAssertEqual(resumed.tag.partIndex, 2)
+        XCTAssertEqual(resumed.request.url?.absoluteString, "https://new.example.com:8443/books/api/items/book/file/2")
+        XCTAssertNil(resumed.resumeData, "resume data embeds the old server URL and must be dropped when the address changes")
+        XCTAssertEqual(resumed.request.value(forHTTPHeaderField: "Authorization"), "Bearer token-2")
+        XCTAssertEqual(store.record(for: "book")?.resolvedParts[1].remoteURL, "https://new.example.com:8443/books/api/items/book/file/2")
+    }
+
+    func test_resumingFailedDownloadAfterServerAddressChangeUsesCurrentBaseURL() async throws {
+        var baseURL = URL(string: "https://old.example.com/abs")!
+        let manager = await makeManager()
+        manager.serverBaseURL = { baseURL }
+        let bookParts = [
+            DownloadManager.PartRequest(
+                index: 1,
+                url: URL(string: "https://old.example.com/abs/api/items/book/file/track%201?foo=bar")!,
+                fileName: "book-1.mp3",
+                startOffset: 0,
+                duration: 10,
+                expectedBytes: 100
+            ),
+        ]
+        manager.start(item: try item("book"), parts: bookParts, token: "token-1", allowsCellular: false)
+        transport.finish(try onlyTask("book"), bytes: 1, status: 404)
+        XCTAssertEqual(store.record(for: "book")?.status, .failed)
+
+        // Subdirectory prefix removed on the new server address.
+        baseURL = URL(string: "http://192.168.1.50:13378")!
+        manager.resume(id: "book", token: "token-2")
+
+        let retried = try XCTUnwrap(transport.started.last)
+        XCTAssertEqual(retried.request.url?.absoluteString, "http://192.168.1.50:13378/api/items/book/file/track%201?foo=bar")
+        XCTAssertEqual(store.record(for: "book")?.remoteURL, "http://192.168.1.50:13378/api/items/book/file/track%201?foo=bar")
         transport.finish(try onlyTask("book"), bytes: 100)
         XCTAssertEqual(store.record(for: "book")?.status, .completed)
     }

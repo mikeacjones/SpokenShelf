@@ -84,6 +84,50 @@ final class DownloadStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.record(for: "abc")?.downloadedBytes, 1000)
     }
 
+    func test_batch_collapses_nested_updates_into_single_disk_write() {
+        let makeRecord: (String, String) -> DownloadRecord = { id, title in
+            DownloadRecord(
+                id: id,
+                title: title,
+                author: "Author",
+                duration: 100,
+                fileName: "\(id).m4b",
+                remoteURL: "https://example.com/\(id)",
+                totalBytes: 1000,
+                downloadedBytes: 0,
+                status: .queued,
+                lastError: nil,
+                startedAt: .now,
+                completedAt: nil
+            )
+        }
+
+        var writes = 0
+        store.writeMetadata = { data, url in
+            writes += 1
+            try data.write(to: url, options: .atomic)
+        }
+
+        store.batch {
+            store.upsert(makeRecord("a", "First"))
+            store.batch {
+                store.upsert(makeRecord("b", "Second"))
+                store.upsert(makeRecord("a", "First Updated"))
+            }
+            XCTAssertEqual(writes, 0, "nested batch does not flush early")
+        }
+        XCTAssertEqual(writes, 1, "outermost batch writes once")
+
+        let reloaded = DownloadStore(directory: tempDir)
+        XCTAssertEqual(reloaded.record(for: "a")?.title, "First Updated")
+        XCTAssertEqual(reloaded.record(for: "b")?.title, "Second")
+
+        store.batch {
+            store.upsert(makeRecord("c", "In Memory Only"), persist: false)
+        }
+        XCTAssertEqual(writes, 1, "batch with no persisting updates does not write")
+    }
+
     func test_remove_deletes_file_and_record() throws {
         let record = DownloadRecord(
             id: "abc",

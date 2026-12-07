@@ -26,6 +26,39 @@ final class APIClientTests: XCTestCase {
     func test_server_config_baseURL_nil_when_empty() {
         XCTAssertNil(ServerConfig(url: "  ", username: "u").baseURL)
     }
+
+    func test_subdirectory_trailing_slashes_are_normalized_to_single_slash_api_paths() throws {
+        XCTAssertEqual(
+            ServerConfig.normalize("https://example.com/audiobookshelf/")?.absoluteString,
+            "https://example.com/audiobookshelf"
+        )
+        XCTAssertEqual(
+            ServerConfig.normalize("https://example.com/audiobookshelf///")?.absoluteString,
+            "https://example.com/audiobookshelf"
+        )
+        XCTAssertEqual(
+            ServerConfig.normalize("https://example.com/")?.absoluteString,
+            "https://example.com"
+        )
+
+        let fromConfig = APIClient.default(
+            config: ServerConfig(url: "https://example.com/audiobookshelf/", username: "u"),
+            token: nil
+        )
+        XCTAssertEqual(try fromConfig.url("/api/me").absoluteString, "https://example.com/audiobookshelf/api/me")
+        XCTAssertEqual(try fromConfig.url("api/libraries").absoluteString, "https://example.com/audiobookshelf/api/libraries")
+
+        // Even when constructed directly with a raw trailing-slash URL.
+        let direct = APIClient(
+            baseURL: URL(string: "https://example.com/audiobookshelf/")!,
+            token: nil,
+            session: .shared,
+            decoder: JSONDecoder(),
+            encoder: JSONEncoder()
+        )
+        XCTAssertEqual(try direct.url("/api/me").absoluteString, "https://example.com/audiobookshelf/api/me")
+        XCTAssertEqual(try direct.url("/api/items/1/cover").absoluteString, "https://example.com/audiobookshelf/api/items/1/cover")
+    }
 }
 
 final class LoginDecodingTests: XCTestCase {

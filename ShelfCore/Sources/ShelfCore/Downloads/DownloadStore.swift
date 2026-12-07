@@ -13,6 +13,13 @@ public final class DownloadStore {
     /// tests; the default asks the volume holding the downloads folder.
     @ObservationIgnored public let freeSpaceProvider: @MainActor () -> Int64?
     @ObservationIgnored var measured: (downloads: [String: DownloadRecord.Status], bytes: Int64)?
+    /// Disk writer for `downloads.json`. Internal so tests can observe write
+    /// counts without exposing test-only state on the public interface.
+    @ObservationIgnored var writeMetadata: @MainActor (Data, URL) throws -> Void = { data, url in
+        try data.write(to: url, options: .atomic)
+    }
+    @ObservationIgnored private var batchDepth = 0
+    @ObservationIgnored private var needsPersist = false
 
     public static let metadataFileName = "downloads.json"
 
@@ -141,10 +148,28 @@ public final class DownloadStore {
         }
     }
 
+    /// Defers `persist()` until the outermost batch finishes, collapsing
+    /// multiple record updates into a single write to `downloads.json`.
+    public func batch<T>(_ updates: () throws -> T) rethrows -> T {
+        batchDepth += 1
+        defer {
+            batchDepth -= 1
+            if batchDepth == 0, needsPersist {
+                needsPersist = false
+                persist()
+            }
+        }
+        return try updates()
+    }
+
     public func persist() {
+        if batchDepth > 0 {
+            needsPersist = true
+            return
+        }
         do {
             let data = try JSONEncoder().encode(Array(records.values))
-            try data.write(to: metadataURL, options: .atomic)
+            try writeMetadata(data, metadataURL)
         } catch {
             #if DEBUG
             print("[DownloadStore] persist failed: \(error)")

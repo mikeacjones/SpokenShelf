@@ -95,15 +95,9 @@ public struct APIClient: Sendable {
     }
 
     public func url(_ path: String, query: [URLQueryItem] = []) throws -> URL {
-        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+        guard let url = ServerConfig.url(joining: path, query: query, to: baseURL) else {
             throw APIError.invalidURL
         }
-        let trimmed = path.hasPrefix("/") ? path : "/" + path
-        comps.path = (comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).isEmpty
-            ? trimmed
-            : comps.path + trimmed
-        if !query.isEmpty { comps.queryItems = query }
-        guard let url = comps.url else { throw APIError.invalidURL }
         return url
     }
 

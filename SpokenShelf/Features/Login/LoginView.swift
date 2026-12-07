@@ -4,9 +4,9 @@ import AuthenticationServices
 
 /// Sign-in, with the saved server address and user name prefilled. The
 /// address can be tested before any credentials are sent. Advanced, closed
-/// until asked for, sets the local address that Settings also offers.
-/// Offers single sign-on when the server advertises OpenID, and the
-/// built-in demo library.
+/// until asked for, sets the local address and custom headers that Settings
+/// also offers. Offers single sign-on when the server advertises OpenID,
+/// and the built-in demo library.
 struct LoginView: View {
     let onTryDemo: () -> Void
 
@@ -19,14 +19,30 @@ struct LoginView: View {
     @State private var localURL = ""
     @State private var showsAdvanced = false
     @State private var isSubmitting = false
-    @State private var offersSSO = false
+    @State private var authOptions = ServerAuthOptions.default
+    @State private var didPrefill = false
     @FocusState private var focus: Field?
 
     enum Field { case url, username, password }
 
+    private struct StatusCheckKey: Equatable {
+        let url: String
+        let headers: [String: String]
+    }
+
+    static func advancedSummary(localURL: String, headerCount: Int) -> String? {
+        let hasLocal = !localURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let headerText = headerCount > 0 ? "\(headerCount) \(headerCount == 1 ? "header" : "headers")" : nil
+        switch (hasLocal, headerText) {
+        case (true, let headers?): return "Local address, \(headers)"
+        case (true, nil): return "Local address set"
+        case (false, let headers?): return headers
+        case (false, nil): return nil
+        }
+    }
+
     private var canSubmit: Bool {
-        !url.trimmingCharacters(in: .whitespaces).isEmpty && !username.trimmingCharacters(in: .whitespaces).isEmpty
-            && !password.isEmpty && !isSubmitting
+        authOptions.canSubmitLocal(url: url, username: username, isSubmitting: isSubmitting)
     }
 
     var body: some View {
@@ -39,8 +55,8 @@ struct LoginView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focus, equals: .url)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .username }
+                        .submitLabel(authOptions.allowsLocal ? .next : .done)
+                        .onSubmit { focus = authOptions.allowsLocal ? .username : nil }
                         .accessibilityLabel("Server address")
                         .accessibilityIdentifier("login.url")
                     ConnectionTest(address: url, headers: auth.serverStore.customHeaders, identifier: "login.url")
@@ -58,8 +74,9 @@ struct LoginView: View {
                         HStack {
                             Text("Advanced").foregroundStyle(.primary)
                             Spacer()
-                            if !showsAdvanced, !localURL.trimmingCharacters(in: .whitespaces).isEmpty {
-                                Text("Local address set").font(.footnote).foregroundStyle(.secondary)
+                            if !showsAdvanced,
+                               let summary = Self.advancedSummary(localURL: localURL, headerCount: auth.serverStore.customHeaders.count) {
+                                Text(summary).font(.footnote).foregroundStyle(.secondary)
                             }
                             Image(systemName: "chevron.right")
                                 .font(.footnote.weight(.semibold))
@@ -80,27 +97,31 @@ struct LoginView: View {
                             .accessibilityLabel("Local address")
                             .accessibilityIdentifier("login.localURL")
                         ConnectionTest(address: localURL, headers: auth.serverStore.customHeaders, identifier: "login.localURL")
+                        CustomHeadersLink()
+                            .accessibilityIdentifier("login.customHeaders")
                     }
                 } footer: {
                     if showsAdvanced {
-                        Text("Optional. A second address for the same server on your home network. It is tried first and used only while it answers as the same server; otherwise the address above is used. You can change it later in Settings.")
+                        Text("Optional. A local address is tried first on your home network and used only while it answers as the same server. Custom headers are sent on every request for proxies that require them. Both can be changed later in Settings.")
                     }
                 }
-                Section("Account") {
-                    TextField("User name", text: $username)
-                        .textContentType(.username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focus, equals: .username)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .password }
-                        .accessibilityIdentifier("login.username")
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
-                        .focused($focus, equals: .password)
-                        .submitLabel(.go)
-                        .onSubmit(submit)
-                        .accessibilityIdentifier("login.password")
+                if authOptions.allowsLocal {
+                    Section("Account") {
+                        TextField("User name", text: $username)
+                            .textContentType(.username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focus, equals: .username)
+                            .submitLabel(.next)
+                            .onSubmit { focus = .password }
+                            .accessibilityIdentifier("login.username")
+                        SecureField("Password", text: $password)
+                            .textContentType(.password)
+                            .focused($focus, equals: .password)
+                            .submitLabel(.go)
+                            .onSubmit(submit)
+                            .accessibilityIdentifier("login.password")
+                    }
                 }
                 if let error = auth.lastError {
                     Section {
@@ -108,18 +129,32 @@ struct LoginView: View {
                     }
                 }
                 Section {
-                    Button(action: submit) {
-                        HStack {
-                            Spacer()
-                            if isSubmitting { ProgressView() } else { Text("Sign In").bold() }
-                            Spacer()
+                    if authOptions.allowsLocal {
+                        Button(action: submit) {
+                            HStack {
+                                Spacer()
+                                if isSubmitting { ProgressView() } else { Text("Sign In").bold() }
+                                Spacer()
+                            }
                         }
+                        .disabled(!canSubmit)
+                        .accessibilityIdentifier("login.submit")
                     }
-                    .disabled(!canSubmit)
-                    .accessibilityIdentifier("login.submit")
-                    if offersSSO {
-                        Button("Sign In with SSO") { Task { await signInWithSSO() } }
-                            .frame(maxWidth: .infinity)
+                    if authOptions.allowsOpenID {
+                        Button { Task { await signInWithSSO() } } label: {
+                            HStack {
+                                Spacer()
+                                if isSubmitting && !authOptions.allowsLocal {
+                                    ProgressView()
+                                } else {
+                                    Text(authOptions.openIDButtonLabel(fallback: "Sign In with SSO"))
+                                        .bold(!authOptions.allowsLocal)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .disabled(!authOptions.canSubmitOpenID(url: url, isSubmitting: isSubmitting))
+                        .accessibilityIdentifier("login.sso")
                     }
                 }
                 if !accounts.others.isEmpty {
@@ -145,12 +180,14 @@ struct LoginView: View {
             }
             .navigationTitle("SpokenShelf")
             .onAppear {
+                guard !didPrefill else { return }
+                didPrefill = true
                 url = auth.serverStore.config.url
                 username = auth.serverStore.config.username
                 localURL = auth.serverStore.config.localURL
                 focus = url.isEmpty ? .url : (username.isEmpty ? .username : .password)
             }
-            .task(id: url) { await checkSSO() }
+            .task(id: StatusCheckKey(url: url, headers: auth.serverStore.customHeaders)) { await checkAuthOptions() }
         }
     }
 
@@ -166,10 +203,12 @@ struct LoginView: View {
         }
     }
 
-    private func checkSSO() async {
+    private func checkAuthOptions() async {
+        authOptions = .default
+        guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         try? await Task.sleep(for: .milliseconds(500))
         guard !Task.isCancelled else { return }
-        offersSSO = await auth.serverOffersOpenID(url: url)
+        authOptions = await auth.serverAuthOptions(url: url)
     }
 
     private func signInWithSSO() async {

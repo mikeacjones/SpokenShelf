@@ -92,3 +92,63 @@ public struct ServerProbe: Sendable {
 extension String {
     public var nonEmptyString: String? { isEmpty ? nil : self }
 }
+
+/// Sign-in options reported by the server's `/status` endpoint.
+/// Defaults to allowing local sign-in without OpenID so unreachable or older
+/// servers stay usable while the check is pending or fails.
+public struct ServerAuthOptions: Equatable, Sendable, Decodable {
+    public let allowsLocal: Bool
+    public let allowsOpenID: Bool
+    public let openIDButtonText: String?
+
+    public static let `default` = ServerAuthOptions(allowsLocal: true, allowsOpenID: false, openIDButtonText: nil)
+
+    public init(allowsLocal: Bool, allowsOpenID: Bool, openIDButtonText: String? = nil) {
+        self.allowsLocal = allowsLocal
+        self.allowsOpenID = allowsOpenID
+        let trimmed = openIDButtonText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.openIDButtonText = trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    public func openIDButtonLabel(fallback: String) -> String {
+        openIDButtonText ?? fallback
+    }
+
+    /// Whether local sign-in can be submitted. Password may be empty for
+    /// passwordless Audiobookshelf accounts.
+    public func canSubmitLocal(url: String, username: String, isSubmitting: Bool) -> Bool {
+        allowsLocal
+            && !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isSubmitting
+    }
+
+    public func canSubmitOpenID(url: String, isSubmitting: Bool) -> Bool {
+        allowsOpenID
+            && !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isSubmitting
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case authMethods
+        case authFormData
+    }
+
+    private struct AuthFormData: Decodable {
+        let authOpenIDButtonText: String?
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let methods = try container.decodeIfPresent([String].self, forKey: .authMethods)?
+            .map { $0.lowercased() } ?? []
+        let formData = try container.decodeIfPresent(AuthFormData.self, forKey: .authFormData)
+        let hasOpenID = methods.contains("openid")
+        let hasLocal = methods.contains("local")
+        self.init(
+            allowsLocal: !hasOpenID || hasLocal,
+            allowsOpenID: hasOpenID,
+            openIDButtonText: formData?.authOpenIDButtonText
+        )
+    }
+}

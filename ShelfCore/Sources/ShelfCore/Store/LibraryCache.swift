@@ -308,8 +308,10 @@ public final class LibraryCache {
     }
 
     public func upsert(items: [LibraryItem]) {
-        try? database.upsertBooks(items)
-        for item in items where item.libraryId == selectedLibraryID {
+        let kept = items.filter(\.isLibraryBook)
+        guard !kept.isEmpty else { return }
+        try? database.upsertBooks(kept)
+        for item in kept where item.libraryId == selectedLibraryID {
             if booksByID[item.id] == nil { books.append(item) } else if let i = books.firstIndex(where: { $0.id == item.id }) { books[i] = item }
             booksByID[item.id] = item
         }
@@ -338,9 +340,10 @@ public final class LibraryCache {
         defaults.set(ids.sorted(), forKey: Self.hiddenSeriesKey)
     }
 
-    public func eraseAll() {
+    public func eraseAll(preservingUnsynced: Bool = false) {
         setHiddenSeries([])
-        try? database.eraseAccountData()
+        if !preservingUnsynced { localProgress.eraseAll() }
+        try? database.eraseAccountData(preservingUnsynced: preservingUnsynced)
         libraries = []
         selectedLibraryID = nil
         apply(LibrarySnapshot())

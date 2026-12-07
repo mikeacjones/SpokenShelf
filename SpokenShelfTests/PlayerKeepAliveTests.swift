@@ -42,10 +42,15 @@ enum StubbedStream {
 
 @MainActor
 private final class CountingNowPlaying: NowPlayingPublishing {
+    weak var player: PlayerEngine?
     var metadata = 0
-    func bind(to player: PlayerEngine) {}
+    var metadataChapters: [Int?] = []
+    func bind(to player: PlayerEngine) { self.player = player }
     func apply(_ policy: RemoteControlPolicy) {}
-    func refreshMetadata() { metadata += 1 }
+    func refreshMetadata() {
+        metadata += 1
+        metadataChapters.append(player?.currentChapterIndex)
+    }
     func refreshElapsed() {}
     func clear() {}
 }
@@ -217,6 +222,526 @@ final class PlayerKeepAliveTests: XCTestCase {
             await eventually("press \(press) is told failed") { engine.state == .failed("Playback stopped unexpectedly") }
         }
     }
+
+    /// Starting another book while the previous book's end-of-book sync is
+    /// still in flight must never mark the newly started book finished or
+    /// fire `onBookFinished` with the new book.
+    func test_switchingBooksDuringEndOfBookSyncOnlyFinishesTheBookThatEnded() async throws {
+        let stateLock = NSLock()
+        nonisolated(unsafe) var finishedProgressPosts: [String] = []
+        nonisolated(unsafe) var syncedSessionIDs: [String] = []
+
+        HoldSyncURLProtocol.reset()
+        HoldSyncURLProtocol.lock.withLock {
+            HoldSyncURLProtocol.holdNextSync = true
+            HoldSyncURLProtocol.responder = { request in
+                let path = request.url?.path ?? ""
+                let parts = request.url?.pathComponents ?? []
+                let body = request.capturedBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let isFinishedPost = body?["isFinished"] as? Bool == true
+                if path.hasSuffix("/sync"), parts.count > 3 {
+                    stateLock.withLock { syncedSessionIDs.append(parts[3]) }
+                    return (200, Data("{}".utf8))
+                }
+                if path.hasPrefix("/api/me/progress/"), isFinishedPost {
+                    stateLock.withLock { finishedProgressPosts.append(parts.last ?? "") }
+                    return (200, Data("{}".utf8))
+                }
+                guard parts.count > 3, parts[2] == "items" else { return (200, Data("{}".utf8)) }
+                let id = parts[3]
+                let duration = id == "book-1" ? 2.2 : 224.0
+                if parts.last == "play" {
+                    return (200, Data("""
+                    {"id": "s-\(id)", "libraryItemId": "\(id)", "displayTitle": "\(id)", "duration": \(duration), "playMethod": 0,
+                     "serverVersion": "2.38.0", "currentTime": 0,
+                     "audioTracks": [{"index": 1, "duration": \(duration), "contentUrl": "/api/items/\(id)/file/1", "startOffset": 0}]}
+                    """.utf8))
+                }
+                return (200, Data(#"{"id": "\#(id)", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m-\#(id)", "metadata": {"title": "\#(id)"}, "duration": \#(duration)}}"#.utf8))
+            }
+        }
+        defer { HoldSyncURLProtocol.releaseHeld(); HoldSyncURLProtocol.reset() }
+
+        let shortClip = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let longClip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
+        let client = APIClient(baseURL: URL(string: "https://race.example.com")!, token: "t", session: HoldSyncURLProtocol.session(),
+                               decoder: JSONDecoder(), encoder: JSONEncoder())
+
+        engine.teardown()
+        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        engine.progressStore = PlaybackProgressStore(directory: tempDir)
+        engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        engine.localURLResolver = { url in url.path.contains("/s-book-1/") ? shortClip : longClip }
+
+        let book1 = try JSONDecoder().decode(
+            ShelfCore.LibraryItem.self,
+            from: Data(#"{"id": "book-1", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m-1", "metadata": {"title": "Book 1"}, "duration": 2.2}}"#.utf8)
+        )
+        let book2 = try JSONDecoder().decode(
+            ShelfCore.LibraryItem.self,
+            from: Data(#"{"id": "book-2", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m-2", "metadata": {"title": "Book 2"}, "duration": 224}}"#.utf8)
+        )
+
+        var finishedIDs: [String] = []
+        engine.onBookFinished = { item in finishedIDs.append(item.id) }
+
+        await engine.load(item: book1)
+        // Seeking starts an in-flight sync for book-1 that the server holds open.
+        engine.seek(to: 1.8)
+        engine.play()
+        await eventually("book-1 finishes playing while its sync is held") {
+            HoldSyncURLProtocol.lock.withLock { HoldSyncURLProtocol.heldInFlight }
+                && self.engine.state == .paused && self.engine.currentTime >= 2.1
+        }
+
+        // Listener starts book-2 before book-1's end-of-book sync completes.
+        await engine.load(item: book2)
+        engine.play()
+        XCTAssertEqual(engine.loadedItem?.id, "book-2")
+        XCTAssertTrue(engine.isPlaying)
+
+        // Now let book-1's sync finish.
+        HoldSyncURLProtocol.releaseHeld()
+        await eventually("onBookFinished fires") { !finishedIDs.isEmpty }
+        await engine.waitForPendingServerCalls()
+
+        XCTAssertEqual(finishedIDs, ["book-1"], "only the book that actually ended may fire onBookFinished")
+        XCTAssertEqual(engine.loadedItem?.id, "book-2")
+        XCTAssertTrue(engine.isPlaying, "book-2 playback must stay active")
+        XCTAssertEqual(engine.progressStore.record(for: "book-1")?.isFinished, true)
+        XCTAssertNotEqual(engine.progressStore.record(for: "book-2")?.isFinished, true, "book-2 must never be marked finished")
+        XCTAssertFalse(stateLock.withLock { finishedProgressPosts.contains("book-2") },
+                       "server must never receive isFinished=true for book-2")
+        XCTAssertFalse(stateLock.withLock { syncedSessionIDs.contains("s-book-2") },
+                       "book-1's end-of-book sync must never post into book-2's session")
+    }
+
+    /// A multi-file book whose chapters align with the file boundaries:
+    /// finishing track 1 enters chapter 2 on track 2 and must refresh Now Playing metadata.
+    func test_crossingIntoTheNextAudioFileAtAChapterBoundaryRefreshesNowPlayingMetadata() async throws {
+        OfflineURLProtocol.handler = { request in
+            let path = request.url?.pathComponents ?? []
+            guard path.count > 3, path[2] == "items" else { return (200, Data("{}".utf8)) }
+            let bookJSON = Data(#"{"id": "book-1", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m", "metadata": {"title": "Book"}, "duration": 450, "chapters": [{"id": 0, "start": 0, "end": 225, "title": "Ch 1"}, {"id": 1, "start": 225, "end": 450, "title": "Ch 2"}]}}"#.utf8)
+            guard path.last == "play" else { return (200, bookJSON) }
+            return (200, Data("""
+            {"id": "s1", "libraryItemId": "book-1", "displayTitle": "Book", "duration": 450, "playMethod": 0,
+             "serverVersion": "2.38.0", "currentTime": 223.8,
+             "chapters": [{"id": 0, "start": 0, "end": 225, "title": "Ch 1"},
+                          {"id": 1, "start": 225, "end": 450, "title": "Ch 2"}],
+             "audioTracks": [{"index": 1, "duration": 225, "contentUrl": "/api/items/book-1/file/1", "startOffset": 0},
+                             {"index": 2, "duration": 225, "contentUrl": "/api/items/book-1/file/2", "startOffset": 225}]}
+            """.utf8))
+        }
+
+        await engine.load(item: StubbedStream.book())
+        engine.seek(to: 223.8)
+        XCTAssertEqual(engine.currentChapterIndex, 0)
+
+        let lockScreen = CountingNowPlaying()
+        engine.attach(nowPlaying: lockScreen)
+        engine.play()
+
+        await eventually("playback advances into track 2 / chapter 2") { engine.currentTime >= 225.5 }
+        XCTAssertEqual(engine.currentChapterIndex, 1)
+        XCTAssertEqual(lockScreen.metadataChapters, [0, 1], "crossing the track boundary into chapter 2 must refresh Now Playing metadata")
+    }
+
+    private func playRequestsForceTranscode() -> [Bool] {
+        OfflineURLProtocol.receivedRequests
+            .filter { $0.url?.lastPathComponent == "play" }
+            .map { request in
+                let obj = request.capturedBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                return (obj?["forceTranscode"] as? Bool) ?? false
+            }
+    }
+
+    private func stubTranscodeCapableServer(initialPlayMethod: Int = 0, transcodePlayMethod: Int = 2, transcodeStatus: Int = 200) {
+        OfflineURLProtocol.handler = { request in
+            let path = request.url?.pathComponents ?? []
+            guard path.count > 3, path[2] == "items" else { return (200, Data("{}".utf8)) }
+            guard path.last == "play" else {
+                return (200, Data(#"{"id": "\#(path[3])", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m", "metadata": {"title": "Book"}, "duration": 224}}"#.utf8))
+            }
+            let body = request.capturedBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let forceTranscode = (body?["forceTranscode"] as? Bool) ?? false
+            if forceTranscode && transcodeStatus != 200 {
+                return (transcodeStatus, Data(#"{"error":"Transcoding failed"}"#.utf8))
+            }
+            let opened = OfflineURLProtocol.receivedRequests.filter { $0.url?.lastPathComponent == "play" }.count
+            let playMethod = forceTranscode ? transcodePlayMethod : initialPlayMethod
+            let contentUrl = playMethod != PlaybackSession.directPlay ? "/api/items/\(path[3])/hls/output.m3u8" : "/api/items/\(path[3])/file/1"
+            return (200, Data("""
+            {"id": "s\(opened)", "libraryItemId": "\(path[3])", "displayTitle": "Book", "duration": 224, "playMethod": \(playMethod),
+             "serverVersion": "2.38.0", "currentTime": 10,
+             "audioTracks": [{"index": 1, "duration": 224, "contentUrl": "\(contentUrl)", "startOffset": 0}]}
+            """.utf8))
+        }
+    }
+
+    func test_directPlayUnsupportedFormatAutomaticallyRetriesWithTranscodeAndPlays() async throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let badFile = tempDir.appendingPathComponent("unsupported.ogg")
+        try Data("OggS\0\u{02}\0\0\0\0\0\0\0\0".utf8).write(to: badFile)
+        let clip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
+
+        stubTranscodeCapableServer()
+        engine.localURLResolver = { url in
+            url.pathExtension == "m3u8" ? clip : badFile
+        }
+
+        await engine.load(item: StubbedStream.book())
+        engine.play()
+
+        await eventually("playback falls back to transcode and plays") {
+            engine.isPlaying && engine.session?.playMethod == 2 && engine.currentTime > 11
+        }
+        XCTAssertEqual(playRequestsForceTranscode(), [false, true])
+        XCTAssertNil(engine.lastError)
+    }
+
+    func test_whenTranscodeFallbackAlsoFailsPlaybackStopsInFailedStateWithoutLooping() async throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let badFile = tempDir.appendingPathComponent("unsupported.ogg")
+        try Data("OggS\0\u{02}\0\0\0\0\0\0\0\0".utf8).write(to: badFile)
+
+        stubTranscodeCapableServer()
+        engine.localURLResolver = { _ in badFile }
+
+        await engine.load(item: StubbedStream.book())
+        engine.play()
+
+        await eventually("playback stops in failed state") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        // Brief settle to confirm no retry loop fires after entering `.failed`.
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(playRequestsForceTranscode(), [false, true])
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertNotNil(engine.lastError)
+    }
+
+    func test_whenTranscodeSessionStartFailsPlaybackStopsInFailedStateWithoutLooping() async throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let badFile = tempDir.appendingPathComponent("unsupported.ogg")
+        try Data("OggS\0\u{02}\0\0\0\0\0\0\0\0".utf8).write(to: badFile)
+
+        stubTranscodeCapableServer(transcodeStatus: 500)
+        engine.localURLResolver = { _ in badFile }
+
+        await engine.load(item: StubbedStream.book())
+        engine.play()
+
+        await eventually("playback reports failure when transcode session fails") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(playRequestsForceTranscode(), [false, true])
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertNotNil(engine.lastError)
+    }
+
+    func test_missingFileErrorNeverTriggersTranscodeRetry() async throws {
+        stubTranscodeCapableServer()
+        engine.localURLResolver = { _ in URL(fileURLWithPath: "/nowhere.m4a") }
+
+        await engine.load(item: StubbedStream.book())
+        engine.play()
+
+        await eventually("missing file eventually stops in failed state") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        let flags = playRequestsForceTranscode()
+        XCTAssertFalse(flags.isEmpty)
+        XCTAssertTrue(flags.allSatisfy { !$0 }, "missing file must never request forceTranscode, got \(flags)")
+        XCTAssertNotNil(engine.lastError)
+    }
+
+    func test_prePlayMissingFileOnlyRetriesOnceBeforeFailing() async throws {
+        stubTranscodeCapableServer()
+        engine.localURLResolver = { _ in URL(fileURLWithPath: "/nowhere.m4a") }
+
+        await engine.load(item: StubbedStream.book())
+        // Wait for AVPlayerItem to enter `.failed` while still paused/ready before play().
+        try await Task.sleep(for: .milliseconds(500))
+        engine.play()
+
+        await eventually("pre-play missing file stops in failed state") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(playRequestsForceTranscode(), [false, false], "initial load + single recovery attempt, no extra wasted reload")
+        XCTAssertNotNil(engine.lastError)
+    }
+
+    func test_switchingBooksMidPlayReloadDoesNotAutoPlayNewBook() async throws {
+        let clip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
+        HoldSyncURLProtocol.reset()
+        HoldSyncURLProtocol.lock.withLock {
+            HoldSyncURLProtocol.holdPredicate = { $0.url?.path == "/api/items/book-1/play" }
+            HoldSyncURLProtocol.responder = { request in
+                let parts = request.url?.pathComponents ?? []
+                guard parts.count > 3, parts[2] == "items" else { return (200, Data("{}".utf8)) }
+                let id = parts[3]
+                if parts.last == "play" {
+                    return (200, Data("""
+                    {"id": "s-\(id)", "libraryItemId": "\(id)", "displayTitle": "\(id)", "duration": 224, "playMethod": 0,
+                     "serverVersion": "2.38.0", "currentTime": 10,
+                     "audioTracks": [{"index": 1, "duration": 224, "contentUrl": "/api/items/\(id)/file/1", "startOffset": 0}]}
+                    """.utf8))
+                }
+                return (200, Data(#"{"id": "\#(id)", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m-\#(id)", "metadata": {"title": "\#(id)"}, "duration": 224}}"#.utf8))
+            }
+        }
+        defer { HoldSyncURLProtocol.releaseHeld(); HoldSyncURLProtocol.reset() }
+
+        let client = APIClient(baseURL: URL(string: "https://switch.example.com")!, token: "t",
+                               session: HoldSyncURLProtocol.session(), decoder: JSONDecoder(), encoder: JSONEncoder())
+        engine.teardown()
+        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        engine.progressStore = PlaybackProgressStore(directory: tempDir)
+        engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        engine.localURLResolver = { _ in clip }
+
+        let book1 = StubbedStream.book()
+        let book2 = try JSONDecoder().decode(
+            ShelfCore.LibraryItem.self,
+            from: Data(#"{"id": "book-2", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m2", "metadata": {"title": "Book 2"}, "duration": 224}}"#.utf8)
+        )
+
+        // Restore book-1 (needsLoadOnPlay = true) and start play(), which spawns a reload Task.
+        engine.restore(item: book1, chapters: [])
+        engine.play()
+        await eventually("book-1 reload is in flight") {
+            HoldSyncURLProtocol.lock.withLock { HoldSyncURLProtocol.heldInFlight }
+        }
+
+        // While book-1's reload is in flight, load book-2 (paused/ready, not playing).
+        await engine.load(item: book2)
+        XCTAssertEqual(engine.loadedItem?.id, "book-2")
+        XCTAssertEqual(engine.state, .ready)
+
+        // Now let book-1's reload finish; its Task must NOT auto-play book-2.
+        HoldSyncURLProtocol.releaseHeld()
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertEqual(engine.loadedItem?.id, "book-2")
+        XCTAssertEqual(engine.state, .ready, "stale reload Task for book-1 must not auto-play book-2")
+        XCTAssertFalse(engine.isPlaying)
+    }
+
+    func test_alreadyTranscodedSessionFormatFailureStopsWithoutRetrying() async throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let badFile = tempDir.appendingPathComponent("unsupported.ogg")
+        try Data("OggS\0\u{02}\0\0\0\0\0\0\0\0".utf8).write(to: badFile)
+
+        stubTranscodeCapableServer(initialPlayMethod: 2)
+        engine.localURLResolver = { _ in badFile }
+
+        await engine.load(item: StubbedStream.book())
+        engine.play()
+
+        await eventually("already-transcoded format failure stops cleanly") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(playRequestsForceTranscode(), [false])
+        XCTAssertNotNil(engine.lastError)
+    }
+
+    func test_asyncPlaybackFailureSurfacesErrorCallbackAndClearsOnRetryAndNewBook() async throws {
+        let clip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
+        var reportedErrors: [String] = []
+        engine.onPlaybackError = { reportedErrors.append($0) }
+
+        stubTranscodeCapableServer()
+        engine.localURLResolver = { _ in URL(fileURLWithPath: "/nowhere.m4a") }
+
+        await engine.load(item: StubbedStream.book())
+        engine.play()
+
+        await eventually("missing track fails asynchronously") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        let firstError = try XCTUnwrap(engine.lastError)
+        XCTAssertEqual(engine.state, .failed(firstError))
+        XCTAssertEqual(reportedErrors, [firstError])
+        XCTAssertTrue(firstError.localizedCaseInsensitiveContains("found"), "clear missing-file message, got: \(firstError)")
+
+        // Retrying after the server fixes the file clears the error and plays.
+        engine.localURLResolver = { _ in clip }
+        engine.play()
+        XCTAssertNil(engine.lastError, "retry clears previous error immediately")
+        await eventually("retry recovers and plays") {
+            engine.isPlaying && engine.currentTime > 11
+        }
+        XCTAssertNil(engine.lastError)
+
+        // Loading a different book clears an error state cleanly.
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let badFile = tempDir.appendingPathComponent("unsupported.ogg")
+        try Data("OggS\0\u{02}\0\0\0\0\0\0\0\0".utf8).write(to: badFile)
+        engine.localURLResolver = { _ in badFile }
+        let book2 = try JSONDecoder().decode(
+            ShelfCore.LibraryItem.self,
+            from: Data(#"{"id": "book-2", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m2", "metadata": {"title": "Book 2"}, "duration": 224}}"#.utf8)
+        )
+        await engine.load(item: book2)
+        engine.play()
+        await eventually("exhausted transcode fallback fails asynchronously") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        let secondError = try XCTUnwrap(engine.lastError)
+        XCTAssertEqual(reportedErrors.last, secondError)
+
+        engine.localURLResolver = { _ in clip }
+        await engine.load(item: StubbedStream.book())
+        XCTAssertEqual(engine.state, .ready)
+        XCTAssertNil(engine.lastError, "loading another book clears error")
+
+        // Teardown clears any lingering error state as well.
+        engine.localURLResolver = { _ in badFile }
+        await engine.load(item: book2)
+        engine.play()
+        await eventually("book 2 fails before teardown") {
+            if case .failed = engine.state { return true }
+            return false
+        }
+        engine.teardown()
+        XCTAssertEqual(engine.state, .idle)
+        XCTAssertNil(engine.lastError, "teardown clears error")
+    }
+
+    func test_explicitRetryAfterFailedInitialLoadClearsErrorAndPlays() async throws {
+        let clip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
+        var reportedErrors: [String] = []
+        engine.onPlaybackError = { reportedErrors.append($0) }
+
+        nonisolated(unsafe) var shouldFail = true
+        OfflineURLProtocol.handler = { request in
+            let path = request.url?.pathComponents ?? []
+            guard path.count > 3, path[2] == "items" else { return (200, Data("{}".utf8)) }
+            guard path.last == "play" else {
+                return (200, Data(#"{"id": "\#(path[3])", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m", "metadata": {"title": "Book"}, "duration": 224}}"#.utf8))
+            }
+            if shouldFail { return (500, Data(#"{"error":"Server busy"}"#.utf8)) }
+            return (200, Data("""
+            {"id": "s1", "libraryItemId": "\(path[3])", "displayTitle": "Book", "duration": 224, "playMethod": 0,
+             "serverVersion": "2.38.0", "currentTime": 10,
+             "audioTracks": [{"index": 1, "duration": 224, "contentUrl": "/api/items/\(path[3])/file/1", "startOffset": 0}]}
+            """.utf8))
+        }
+        engine.localURLResolver = { _ in clip }
+
+        await engine.load(item: StubbedStream.book())
+        guard case .failed = engine.state else { return XCTFail("expected .failed after 500") }
+        XCTAssertNotNil(engine.lastError)
+        XCTAssertEqual(reportedErrors.count, 1)
+
+        shouldFail = false
+        engine.play()
+        XCTAssertNil(engine.lastError)
+        await eventually("direct retry via player.play() recovers and plays") {
+            engine.isPlaying && engine.currentTime > 11
+        }
+        XCTAssertNil(engine.lastError)
+    }
+
+    func test_failureMessageDistinguishes404CodecAndNetworkErrors() {
+        let http404 = NSError(
+            domain: AVFoundationErrorDomain,
+            code: AVError.unknown.rawValue,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -12938)]
+        )
+        XCTAssertEqual(PlayerEngine.failureMessage(for: http404, isStreaming: true), "Audio file couldn't be found on the server")
+        XCTAssertEqual(PlayerEngine.failureMessage(for: http404, isStreaming: false), "Downloaded audio file couldn't be found")
+        XCTAssertEqual(PlayerEngine.failureMessage(for: nil, isStreaming: true, isCodecError: true), "Couldn't play this audio format")
+        XCTAssertEqual(PlayerEngine.failureMessage(for: URLError(.notConnectedToInternet), isStreaming: true), "Lost connection to the server")
+        XCTAssertEqual(PlayerEngine.failureMessage(for: nil, isStreaming: true), "Playback stopped unexpectedly")
+    }
+}
+
+/// Shared async `URLProtocol` stub that can hold matching requests (by
+/// default the next `/sync`) open until a test releases them, for driving
+/// end-of-book and mid-reload switch races without blocking a `URLProtocol` thread.
+final class HoldSyncURLProtocol: URLProtocol {
+    static let lock = NSLock()
+    nonisolated(unsafe) static var holdNextSync = false
+    nonisolated(unsafe) static var holdPredicate: (@Sendable (URLRequest) -> Bool)?
+    nonisolated(unsafe) static var heldInFlight = false
+    nonisolated(unsafe) static var responder: (@Sendable (URLRequest) -> (Int, Data))?
+    nonisolated(unsafe) private static var heldContinuations: [@Sendable () -> Void] = []
+
+    static func reset() {
+        lock.withLock {
+            holdNextSync = false
+            holdPredicate = nil
+            heldInFlight = false
+            responder = nil
+            heldContinuations.removeAll()
+        }
+    }
+
+    static func releaseHeld() {
+        let pending = lock.withLock { () -> [@Sendable () -> Void] in
+            let copy = heldContinuations
+            heldContinuations.removeAll()
+            return copy
+        }
+        for resume in pending { resume() }
+    }
+
+    static func session() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HoldSyncURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        nonisolated(unsafe) let proto = self
+        let req = request
+        let path = req.url?.path ?? ""
+        let finish: @Sendable () -> Void = {
+            guard let url = req.url else { return }
+            let responder = Self.lock.withLock { Self.responder }
+            let (status, data) = responder?(req) ?? (200, Data("{}".utf8))
+            guard let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) else { return }
+            proto.client?.urlProtocol(proto, didReceive: http, cacheStoragePolicy: .notAllowed)
+            proto.client?.urlProtocol(proto, didLoad: data)
+            proto.client?.urlProtocolDidFinishLoading(proto)
+        }
+
+        let shouldHold = Self.lock.withLock { () -> Bool in
+            if let predicate = Self.holdPredicate, predicate(req) {
+                Self.holdPredicate = nil
+                Self.heldInFlight = true
+                Self.heldContinuations.append(finish)
+                return true
+            }
+            if Self.holdNextSync, path.hasSuffix("/sync") {
+                Self.holdNextSync = false
+                Self.heldInFlight = true
+                Self.heldContinuations.append(finish)
+                return true
+            }
+            return false
+        }
+        if shouldHold { return }
+
+        DispatchQueue.global().async { finish() }
+    }
+
+    override func stopLoading() {}
 }
 
 /// The stubbed stream with one place for the book, which a report sets

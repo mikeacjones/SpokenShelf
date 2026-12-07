@@ -9,6 +9,8 @@ public struct LibraryItem: Codable, Identifiable, Hashable, Sendable {
     public var media: Media
     public let numFiles: Int?
     public let size: Int64?
+    public let isMissing: Bool?
+    public let isInvalid: Bool?
 
     public init(
         id: String,
@@ -18,7 +20,9 @@ public struct LibraryItem: Codable, Identifiable, Hashable, Sendable {
         updatedAt: Int64?,
         media: Media,
         numFiles: Int?,
-        size: Int64?
+        size: Int64?,
+        isMissing: Bool? = nil,
+        isInvalid: Bool? = nil
     ) {
         self.id = id
         self.libraryId = libraryId
@@ -28,6 +32,13 @@ public struct LibraryItem: Codable, Identifiable, Hashable, Sendable {
         self.media = media
         self.numFiles = numFiles
         self.size = size
+        self.isMissing = isMissing
+        self.isInvalid = isInvalid
+    }
+
+    /// True when the server reports the item's files are missing or invalid.
+    public var isUnavailable: Bool {
+        isMissing == true || isInvalid == true
     }
 
     public var title: String { media.metadata.title ?? "Untitled" }
@@ -41,6 +52,20 @@ public struct LibraryItem: Codable, Identifiable, Hashable, Sendable {
         return joined?.isEmpty == false ? joined : nil
     }
     public var duration: Double { media.duration ?? 0 }
+    /// True for book-library items that actually carry playable audio
+    /// (and are not flagged missing or invalid by the server).
+    /// Audiobookshelf stores ebook-only items under `mediaType == "book"`
+    /// with zero duration and zero audio files/tracks.
+    public var isPlayableAudiobook: Bool {
+        mediaType == "book" && !isUnavailable && duration > 0 && (media.numAudioFiles ?? 1) > 0 && (media.numTracks ?? 1) > 0
+    }
+    /// True for book-library items persisted in the library cache: playable
+    /// audiobooks, plus items flagged missing or invalid by the server so the
+    /// UI can indicate them as unavailable even when the server reports zero
+    /// duration or zero audio files.
+    public var isLibraryBook: Bool {
+        isPlayableAudiobook || (mediaType == "book" && isUnavailable)
+    }
     public var numChapters: Int { media.numChapters ?? 0 }
     public var seriesName: String? {
         if let name = media.metadata.seriesName, !name.isEmpty { return name }
@@ -50,6 +75,17 @@ public struct LibraryItem: Codable, Identifiable, Hashable, Sendable {
     public var publishedYear: String? { media.metadata.publishedYear }
     public var description: String? { media.metadata.description }
     public var coverAvailable: Bool { media.coverPath?.isEmpty == false }
+    /// Deterministic, process-stable freshness token for this book's cover,
+    /// or `nil` when the server reports no cover. Changes whenever the server
+    /// updates the item (`updatedAt`) or its `coverPath`.
+    public var coverToken: String? {
+        guard let path = media.coverPath, !path.isEmpty else { return nil }
+        var hash: UInt64 = 5381
+        for byte in path.utf8 { hash = ((hash << 5) &+ hash) &+ UInt64(byte) }
+        let fingerprint = String(hash, radix: 16)
+        if let updatedAt { return "\(updatedAt)-\(fingerprint)" }
+        return fingerprint
+    }
     public var subtitle: String? { media.metadata.subtitle?.isEmpty == false ? media.metadata.subtitle : nil }
 
     /// Each series the book belongs to with its position, parsed from the

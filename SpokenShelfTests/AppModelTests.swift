@@ -1,4 +1,5 @@
 import AppIntents
+import os
 import XCTest
 @testable import SpokenShelf
 @testable import ShelfCore
@@ -717,6 +718,148 @@ final class AppModelTests: XCTestCase {
         await model.showSaved(tags: ["Saved"], ofBook: elsewhere.id)
         XCTAssertEqual(model.downloads.cachedItem(for: elsewhere.id)?.shownTags, ["Saved"])
     }
+
+    func test_remoteResumeArmsAndRearmsAutomaticSleepTimer() async throws {
+        let book = try XCTUnwrap(model.cache.books.first)
+        await model.player.load(item: book)
+
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        model.settings.sleepTimerMinutes = 20
+        model.settings.autoSleepStart = (minute + 1430) % 1440
+        model.settings.autoSleepEnd = (minute + 10) % 1440
+        model.settings.autoSleepTimer = true
+
+        RemoteCommandActions.play(model.player)
+        XCTAssertTrue(model.player.isPlaying)
+        XCTAssertTrue(model.sleepTimer.isActive, "Lock Screen / remote play inside the window arms the automatic sleep timer")
+
+        // When the timer fires and pauses playback, hitting play again from
+        // headphones or the Lock Screen re-arms it for another interval.
+        model.sleepTimer.fire()
+        XCTAssertFalse(model.player.isPlaying)
+        XCTAssertFalse(model.sleepTimer.isActive)
+
+        RemoteCommandActions.toggle(model.player)
+        XCTAssertTrue(model.player.isPlaying)
+        XCTAssertTrue(model.sleepTimer.isActive, "resuming remotely after the sleep timer fired re-arms it")
+        if case .duration(_, let minutes) = model.sleepTimer.mode {
+            XCTAssertEqual(minutes, 20)
+        } else {
+            XCTFail("expected duration sleep timer, got \(model.sleepTimer.mode)")
+        }
+
+        model.player.pause()
+        model.sleepTimer.cancel()
+        model.settings.autoSleepTimer = false
+    }
+
+    func test_unavailableBooksAreNotPlayableUnlessDownloadedAndExplainWhy() throws {
+        let base = try XCTUnwrap(model.cache.books.first)
+        let missing = ShelfCore.LibraryItem(
+            id: "missing-book", libraryId: base.libraryId, mediaType: "book",
+            addedAt: base.addedAt, updatedAt: base.updatedAt, media: base.media,
+            numFiles: base.numFiles, size: base.size, isMissing: true, isInvalid: false
+        )
+        let invalid = ShelfCore.LibraryItem(
+            id: "invalid-book", libraryId: base.libraryId, mediaType: "book",
+            addedAt: base.addedAt, updatedAt: base.updatedAt, media: base.media,
+            numFiles: base.numFiles, size: base.size, isMissing: false, isInvalid: true
+        )
+
+        XCTAssertFalse(model.isPlayable(missing))
+        XCTAssertFalse(model.isPlayable(invalid))
+        XCTAssertTrue(model.notPlayableNote(for: missing).localizedCaseInsensitiveContains("missing"))
+        XCTAssertTrue(model.notPlayableNote(for: invalid).localizedCaseInsensitiveContains("invalid"))
+
+        model.play(missing)
+        XCTAssertEqual(model.toast, model.notPlayableNote(for: missing))
+        XCTAssertNil(model.player.loadedItem)
+
+        model.toast = nil
+        model.download(invalid)
+        XCTAssertEqual(model.toast, model.notPlayableNote(for: invalid))
+        XCTAssertNil(model.downloads.record(for: invalid.id))
+
+        let spokenUnavailable = BookAccessibility.label(missing, progress: nil, downloaded: false, download: nil,
+                                                        watch: .notOnWatch, time: model.listeningTime)
+        XCTAssertTrue(spokenUnavailable.localizedCaseInsensitiveContains("unavailable"))
+
+        // If already downloaded locally, the book remains playable even if server files later go missing.
+        let file = model.downloads.localURL(for: DownloadRecord(
+            id: missing.id, title: missing.title, author: missing.authorName, duration: missing.duration,
+            fileName: "missing-book.m4a", remoteURL: "", totalBytes: 1, downloadedBytes: 1,
+            status: .completed, lastError: nil, startedAt: Date(), completedAt: Date(), cachedItem: missing
+        ))
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: file)
+        model.downloads.upsert(DownloadRecord(
+            id: missing.id, title: missing.title, author: missing.authorName, duration: missing.duration,
+            fileName: "missing-book.m4a", remoteURL: "", totalBytes: 1, downloadedBytes: 1,
+            status: .completed, lastError: nil, startedAt: Date(), completedAt: Date(), cachedItem: missing
+        ))
+        defer { model.downloads.remove(id: missing.id) }
+        XCTAssertTrue(model.isPlayable(missing), "downloaded copy remains playable when server files are missing")
+        let spokenDownloaded = BookAccessibility.label(missing, progress: nil, downloaded: true, download: model.downloads.record(for: missing.id),
+                                                       watch: .notOnWatch, time: model.listeningTime)
+        XCTAssertFalse(spokenDownloaded.localizedCaseInsensitiveContains("unavailable"))
+    }
+
+    func test_asyncPlaybackFailureSurfacesToastAndErrorStateAndClearsOnRetryAndNewBook() async throws {
+        let books = model.cache.books
+        XCTAssertGreaterThanOrEqual(books.count, 2)
+        let book1 = books[0]
+        let book2 = books[1]
+        model.settings.autoDownload = false
+        model.downloads.remove(id: book1.id)
+        model.downloads.remove(id: book2.id)
+        let originalResolver = model.player.localURLResolver
+
+        // Point the track URL to a non-existent file so load() succeeds and playback fails asynchronously.
+        model.player.localURLResolver = { _ in URL(fileURLWithPath: "/nowhere.m4a") }
+        model.play(book1)
+
+        let failDeadline = Date().addingTimeInterval(15)
+        while Date() < failDeadline {
+            if case .failed = model.player.state { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard case .failed(let message) = model.player.state else {
+            return XCTFail("expected async failure state, got \(model.player.state)")
+        }
+        XCTAssertEqual(model.player.lastError, message)
+        XCTAssertEqual(model.toast, message, "async playback failure must surface to the listener")
+
+        // Retrying via togglePlayPause clears the error and plays once the file is available.
+        model.player.localURLResolver = originalResolver
+        model.togglePlayPause()
+        let retryDeadline = Date().addingTimeInterval(15)
+        while !model.player.isPlaying, Date() < retryDeadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(model.player.isPlaying)
+        XCTAssertNil(model.player.lastError)
+
+        // Switching to another book after a failure clears the previous error cleanly.
+        model.player.localURLResolver = { _ in URL(fileURLWithPath: "/nowhere.m4a") }
+        model.play(book2)
+        let fail2Deadline = Date().addingTimeInterval(15)
+        while Date() < fail2Deadline {
+            if model.player.loadedItem?.id == book2.id, case .failed = model.player.state { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNotNil(model.player.lastError)
+
+        model.player.localURLResolver = originalResolver
+        model.play(book1)
+        let switchDeadline = Date().addingTimeInterval(15)
+        while !(model.player.loadedItem?.id == book1.id && model.player.isPlaying), Date() < switchDeadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(model.player.loadedItem?.id, book1.id)
+        XCTAssertTrue(model.player.isPlaying)
+        XCTAssertNil(model.player.lastError)
+    }
 }
 
 /// A book downloaded to this phone and never played on it, which another
@@ -1224,6 +1367,34 @@ final class LiveUpdatesTests: XCTestCase {
         XCTAssertEqual(model.player.loadedItem?.title, book.title)
     }
 
+    func test_playerCoverURLSuppressesCoverlessBooksAndUpdatesWhenCoverChanges() async throws {
+        let book = try XCTUnwrap(model.cache.books.first)
+        await model.player.load(item: book)
+        let originalCover = try XCTUnwrap(model.player.coverURL)
+        XCTAssertEqual(originalCover, model.service.coverURL(for: book))
+
+        // Server updates the book's metadata/cover (e.g., offline or during a bulk scan).
+        var updated = try JSONSerialization.jsonObject(with: JSONEncoder().encode(book)) as! [String: Any]
+        updated["updatedAt"] = (book.updatedAt ?? 0) + 60_000
+        let refreshedBook = try JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: updated))
+        model.player.loadedBookChanged(refreshedBook)
+        let refreshedCover = try XCTUnwrap(model.player.coverURL)
+        XCTAssertNotEqual(refreshedCover, originalCover, "player coverURL must update when book cover metadata changes")
+
+        // Server removes the book's cover.
+        var media = try XCTUnwrap(updated["media"] as? [String: Any])
+        media.removeValue(forKey: "coverPath")
+        updated["media"] = media
+        let coverless = try JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: updated))
+        model.player.loadedBookChanged(coverless)
+        XCTAssertNil(model.player.coverURL, "player coverURL must be nil when cover is removed")
+
+        // Restoring a coverless book produces nil coverURL.
+        model.player.teardown()
+        model.player.restore(item: coverless, chapters: [])
+        XCTAssertNil(model.player.coverURL, "restored coverless book must not build a cover URL")
+    }
+
     func test_aScanReadsEveryBookOnceAndNotAgainWhileItGoesOn() async throws {
         live = LiveUpdates(model: model, debounce: .milliseconds(40), everythingGap: .milliseconds(600))
         live.isApplyingForTests = true
@@ -1624,5 +1795,589 @@ final class BookmarkActionTests: XCTestCase {
         let bookmark = await model.bookmarks.add(itemID: "a-book-in-another-library", time: 5, title: "elsewhere")
         XCTAssertFalse(model.play(bookmark: bookmark))
         XCTAssertEqual(model.toast, "That book is no longer in your library")
+    }
+}
+
+/// Preserving unsynced offline data across sign-out and server address changes,
+/// while clearing everything when a different account signs in.
+@MainActor
+final class AddressChangePreservationTests: XCTestCase {
+    private var environments: [AccountEnvironment] = []
+    private var models: [AppModel] = []
+
+    override func setUp() async throws {
+        OfflineURLProtocol.reset()
+    }
+
+    override func tearDown() async throws {
+        for model in models {
+            model.prepareToBeReplaced(erasing: true)
+        }
+        models = []
+        for env in environments {
+            env.eraseEverything()
+        }
+        environments = []
+        OfflineURLProtocol.reset()
+    }
+
+    private func makeEnvironment(id: String = "addr-test-\(UUID().uuidString.lowercased())") -> AccountEnvironment {
+        let base = AccountEnvironment.live(id: id)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OfflineURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let env = AccountEnvironment(
+            id: id,
+            kind: .live,
+            keychain: base.keychain,
+            defaults: base.defaults,
+            settingsDefaults: base.defaults,
+            databaseURL: base.databaseURL,
+            progressDirectory: base.progressDirectory,
+            downloadsDirectory: base.downloadsDirectory,
+            downloadSessionIdentifier: base.downloadSessionIdentifier,
+            clientFactory: { serverConfig, token in
+                APIClient(
+                    baseURL: serverConfig.baseURL ?? URL(string: "https://invalid.local")!,
+                    token: token,
+                    session: session,
+                    decoder: JSONDecoder(),
+                    encoder: JSONEncoder(),
+                    extraHeaders: serverConfig.customHeaders
+                )
+            },
+            localMedia: nil,
+            coverSession: session
+        )
+        environments.append(env)
+        return env
+    }
+
+    private func makeModel(environment: AccountEnvironment) -> AppModel {
+        let model = AppModel(environment: environment)
+        model.launch()
+        models.append(model)
+        return model
+    }
+
+    private nonisolated static func json(_ object: Any) -> Data {
+        try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    private nonisolated static func itemsJSON() -> Data {
+        json([
+            "results": [
+                [
+                    "id": "book-1", "libraryId": "lib-1", "mediaType": "book", "addedAt": 1_000,
+                    "media": ["id": "m-1", "metadata": ["title": "First Book", "authorName": "Author"], "duration": 600],
+                ],
+                [
+                    "id": "book-2", "libraryId": "lib-1", "mediaType": "book", "addedAt": 2_000,
+                    "media": ["id": "m-2", "metadata": ["title": "Second Book", "authorName": "Author"], "duration": 900],
+                ],
+            ],
+            "total": 2,
+            "limit": 100,
+            "page": 0,
+        ])
+    }
+
+    private final class ServerState: @unchecked Sendable {
+        private let lock = NSLock()
+        var online = true
+        var userID = "user-alice"
+        var username = "alice"
+        var bookmarks: [[String: Any]] = []
+        var requests: [(method: String, url: String, body: Data?)] = []
+
+        func record(_ request: URLRequest) {
+            lock.withLock {
+                requests.append((request.httpMethod ?? "GET", request.url?.absoluteString ?? "", request.capturedBody))
+            }
+        }
+
+        func snapshot() -> (online: Bool, userID: String, username: String, bookmarks: [[String: Any]]) {
+            lock.withLock { (online, userID, username, bookmarks) }
+        }
+
+        func addBookmark(itemID: String, body: Data?) {
+            guard let body,
+                  let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let time = obj["time"] as? Double,
+                  let title = obj["title"] as? String
+            else { return }
+            lock.withLock {
+                bookmarks.append(["libraryItemId": itemID, "time": time, "title": title, "createdAt": 1_700_000_000_000])
+            }
+        }
+
+        func resetRequests() {
+            lock.withLock { requests.removeAll() }
+        }
+
+        func recordedRequests() -> [(method: String, url: String, body: Data?)] {
+            lock.withLock { requests }
+        }
+    }
+
+    private func installServer(_ state: ServerState) {
+        OfflineURLProtocol.handler = { request in
+            state.record(request)
+            let snap = state.snapshot()
+            guard snap.online else { return (0, Data()) }
+            let path = request.url?.path ?? ""
+            let method = request.httpMethod ?? "GET"
+
+            if path.hasSuffix("/login") && method == "POST" {
+                return (200, Self.json([
+                    "user": [
+                        "id": snap.userID,
+                        "username": snap.username,
+                        "accessToken": "tok-\(snap.userID)-\(request.url?.host ?? "")",
+                        "refreshToken": "ref-\(snap.userID)",
+                    ],
+                ]))
+            }
+            if path.hasSuffix("/logout") {
+                return (200, Data("{}".utf8))
+            }
+            if path.hasSuffix("/api/me") && method == "GET" {
+                return (200, Self.json([
+                    "id": snap.userID,
+                    "username": snap.username,
+                    "mediaProgress": [],
+                    "bookmarks": snap.bookmarks,
+                ]))
+            }
+            if path.hasSuffix("/api/libraries") {
+                return (200, Self.json([
+                    "libraries": [["id": "lib-1", "name": "Books", "mediaType": "book", "displayOrder": 0]],
+                ]))
+            }
+            if path.hasSuffix("/api/libraries/lib-1/items") {
+                return (200, Self.itemsJSON())
+            }
+            if path.hasSuffix("/api/libraries/lib-1/filterdata") {
+                return (200, Self.json([
+                    "authors": [], "genres": [], "tags": [], "series": [], "narrators": [],
+                ]))
+            }
+            if path.hasSuffix("/api/libraries/lib-1/collections") || path.hasSuffix("/api/libraries/lib-1/playlists") {
+                return (200, Self.json(["results": []]))
+            }
+            if path.hasSuffix("/api/me/progress") && method == "GET" {
+                return (200, Self.json(["mediaProgress": []]))
+            }
+            if path.contains("/api/me/item/") && path.hasSuffix("/bookmark") && method == "POST" {
+                let parts = path.split(separator: "/")
+                if let idx = parts.firstIndex(of: "item"), idx + 1 < parts.count {
+                    state.addBookmark(itemID: String(parts[idx + 1]), body: request.capturedBody)
+                }
+                return (200, Data("{}".utf8))
+            }
+            if path.hasSuffix("/api/playlists") && method == "POST" {
+                return (200, Self.json([
+                    "id": "srv-pl-1", "libraryId": "lib-1", "name": "Road Trip",
+                    "items": [["libraryItemId": "book-1"]],
+                ]))
+            }
+            if path.hasSuffix("/api/session/local-all") && method == "POST" {
+                var results: [[String: Any]] = []
+                if let body = request.capturedBody,
+                   let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                   let sessions = obj["sessions"] as? [[String: Any]] {
+                    results = sessions.compactMap { ($0["id"] as? String).map { ["id": $0, "success": true] } }
+                }
+                return (200, Self.json(["results": results]))
+            }
+            if path.hasSuffix("/api/me/progress/batch/update") || path.contains("/api/me/progress/") {
+                return (200, Data("{}".utf8))
+            }
+            return (200, Data("{}".utf8))
+        }
+    }
+
+    func test_changingServerAddressPreservesAndUploadsOfflineSessionsBookmarksAndQueuedOps() async throws {
+        let server = ServerState()
+        installServer(server)
+        let env = makeEnvironment()
+        let model = makeModel(environment: env)
+
+        await model.auth.signIn(url: "https://old.example.com", username: "alice", password: "pw")
+        await model.didSignIn()
+        XCTAssertEqual(model.cache.books.count, 2)
+        let book2 = try XCTUnwrap(model.cache.book(id: "book-2"))
+
+        // Go offline and accumulate unsynced listening, bookmark, progress mark, and playlist.
+        server.online = false
+        model.cache.noteConnectivity(online: false)
+        model.journal.append(itemID: "book-1", position: 180, duration: 600, listened: 120, sessionID: nil, sessionOpen: false)
+        model.player.progressStore.save(itemId: "book-1", duration: 600, currentTime: 180, isFinished: false, pendingSync: true)
+        _ = await model.bookmarks.add(itemID: "book-1", time: 180, title: "Remember this")
+        model.markFinished(book2, true)
+        let playlist = model.bookLists.create(kind: .playlist, name: "Road Trip", libraryID: "lib-1", bookIDs: ["book-1"])
+        XCTAssertNotNil(playlist)
+        XCTAssertEqual(model.journal.unsynced().count, 1)
+        XCTAssertEqual(model.outbox.waitingCount, 3)
+
+        // Sign out (as "Sign Out" and "Change Address… -> Sign Out and Change" both do).
+        model.signOut()
+        XCTAssertTrue(model.cache.books.isEmpty, "cached server library is cleared on sign-out")
+        XCTAssertEqual(model.journal.unsynced().count, 1, "unsynced listening session is preserved across sign-out")
+        XCTAssertEqual(model.bookmarks.bookmarks(for: "book-1").map(\.title), ["Remember this"], "offline bookmark is preserved")
+        XCTAssertEqual(model.outbox.waitingCount, 3, "queued offline operations are preserved")
+
+        // Reconnect as the same account at a new server address (with a subdirectory prefix).
+        server.resetRequests()
+        server.online = true
+        await model.auth.signIn(url: "https://new.example.com/abs", username: "alice", password: "pw")
+        await model.didSignIn()
+
+        let requests = server.recordedRequests()
+        XCTAssertTrue(requests.contains { $0.method == "POST" && $0.url == "https://new.example.com/abs/api/session/local-all" },
+                      "unsynced listening session uploaded to new server address")
+        XCTAssertTrue(requests.contains { $0.method == "POST" && $0.url == "https://new.example.com/abs/api/me/item/book-1/bookmark" },
+                      "offline bookmark uploaded to new server address")
+        XCTAssertTrue(requests.contains { $0.method == "PATCH" && $0.url == "https://new.example.com/abs/api/me/progress/book-2" },
+                      "queued finished mark uploaded to new server address")
+        XCTAssertTrue(requests.contains { $0.method == "POST" && $0.url == "https://new.example.com/abs/api/playlists" },
+                      "queued offline playlist uploaded to new server address")
+        XCTAssertTrue(model.journal.unsynced().isEmpty, "unsynced listening marked synced after upload")
+        XCTAssertEqual(model.outbox.waitingCount, 0, "all queued operations flushed")
+        XCTAssertTrue(model.player.progressStore.pendingRecords.isEmpty, "pending progress synced")
+        XCTAssertEqual(model.bookmarks.bookmarks(for: "book-1").map(\.title), ["Remember this"])
+        XCTAssertEqual(model.downloadManager.serverBaseURL()?.absoluteString, "https://new.example.com/abs")
+    }
+
+    func test_signingInAsDifferentAccountAfterSignOutClearsPreservedOfflineDataWithoutLeaking() async throws {
+        let server = ServerState()
+        installServer(server)
+        let env = makeEnvironment()
+        let model = makeModel(environment: env)
+
+        await model.auth.signIn(url: "https://old.example.com", username: "alice", password: "pw")
+        await model.didSignIn()
+        let book2 = try XCTUnwrap(model.cache.book(id: "book-2"))
+
+        // Accumulate offline changes for Alice, then sign out.
+        server.online = false
+        model.cache.noteConnectivity(online: false)
+        model.journal.append(itemID: "book-1", position: 180, duration: 600, listened: 120, sessionID: nil, sessionOpen: false)
+        model.player.progressStore.save(itemId: "book-1", duration: 600, currentTime: 180, isFinished: false, pendingSync: true)
+        _ = await model.bookmarks.add(itemID: "book-1", time: 180, title: "Alice's note")
+        model.markFinished(book2, true)
+        model.signOut()
+
+        // A genuinely different user signs in.
+        server.resetRequests()
+        server.online = true
+        server.userID = "user-bob"
+        server.username = "bob"
+        await model.auth.signIn(url: "https://new.example.com", username: "bob", password: "pw")
+        await model.didSignIn()
+
+        let requests = server.recordedRequests()
+        XCTAssertFalse(requests.contains { $0.url.contains("/api/session/local-all") }, "Alice's offline sessions must not leak to Bob")
+        XCTAssertFalse(requests.contains { $0.url.contains("/bookmark") }, "Alice's offline bookmarks must not leak to Bob")
+        XCTAssertFalse(requests.contains { $0.method == "PATCH" && $0.url.contains("/api/me/progress/") }, "Alice's progress must not leak to Bob")
+        XCTAssertTrue(model.journal.all().isEmpty)
+        XCTAssertTrue(model.bookmarks.all().isEmpty)
+        XCTAssertEqual(model.outbox.waitingCount, 0)
+        XCTAssertTrue(model.player.progressStore.records.isEmpty)
+    }
+
+    func test_offlineSignOutThenSameAccountAtNewAddressPreservesUnsyncedData() async throws {
+        let server = ServerState()
+        installServer(server)
+        let env = makeEnvironment()
+        let firstModel = makeModel(environment: env)
+
+        await firstModel.auth.signIn(url: "https://old.example.com", username: "alice", password: "pw")
+        await firstModel.didSignIn()
+        firstModel.prepareToBeReplaced()
+
+        // Relaunch offline: auth restores with the offline placeholder user.
+        server.online = false
+        let model = makeModel(environment: env)
+        await model.auth.restore()
+        model.cache.noteConnectivity(online: false)
+
+        model.journal.append(itemID: "book-1", position: 90, duration: 600, listened: 60, sessionID: nil, sessionOpen: false)
+        model.player.progressStore.save(itemId: "book-1", duration: 600, currentTime: 90, isFinished: false, pendingSync: true)
+        _ = await model.bookmarks.add(itemID: "book-1", time: 90, title: "Offline launch note")
+
+        // Change address while offline.
+        model.signOut()
+
+        // Sign in as the same account on the moved server.
+        server.resetRequests()
+        server.online = true
+        await model.auth.signIn(url: "https://moved.example.com", username: "alice", password: "pw")
+        await model.didSignIn()
+
+        let requests = server.recordedRequests()
+        XCTAssertTrue(requests.contains { $0.method == "POST" && $0.url == "https://moved.example.com/api/session/local-all" })
+        XCTAssertTrue(requests.contains { $0.method == "POST" && $0.url == "https://moved.example.com/api/me/item/book-1/bookmark" })
+        XCTAssertTrue(model.journal.unsynced().isEmpty)
+        XCTAssertEqual(model.outbox.waitingCount, 0)
+    }
+}
+
+/// End-of-book auto-advance in background vs foreground and book-switch race
+/// safety at the `AppModel` seam.
+@MainActor
+final class EndOfBookAutoAdvanceTests: XCTestCase {
+    private var environment: AccountEnvironment!
+    private var model: AppModel!
+    private let failPlayItemID = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    private func makeModel() async throws -> AppModel {
+        HoldSyncURLProtocol.reset()
+        failPlayItemID.withLock { $0 = nil }
+        let failPlay = failPlayItemID
+        HoldSyncURLProtocol.lock.withLock {
+            HoldSyncURLProtocol.responder = { request in
+                let path = request.url?.path ?? ""
+                let parts = request.url?.pathComponents ?? []
+                if path == "/login" {
+                    return (200, Data(#"{"user":{"id":"u1","username":"alice","type":"user","token":"tok","mediaProgress":[],"bookmarks":[],"permissions":{"download":true,"update":true,"delete":false,"upload":false,"accessAllLibraries":true,"accessAllTags":true,"accessExplicitContent":true}},"userDefaultLibraryId":"lib-1"}"#.utf8))
+                }
+                if path == "/api/me" {
+                    return (200, Data(#"{"id":"u1","username":"alice","type":"user","mediaProgress":[],"bookmarks":[]}"#.utf8))
+                }
+                if path == "/api/libraries" {
+                    return (200, Data(#"{"libraries":[{"id":"lib-1","name":"Books","mediaType":"book","displayOrder":1}]}"#.utf8))
+                }
+                if path == "/api/libraries/lib-1/items" {
+                    return (200, Data("""
+                    {"results":[
+                        {"id":"book-1","libraryId":"lib-1","mediaType":"book","addedAt":1000,"updatedAt":1000,"media":{"id":"m-1","metadata":{"title":"First Book","authorName":"Author"},"duration":2.2}},
+                        {"id":"book-2","libraryId":"lib-1","mediaType":"book","addedAt":2000,"updatedAt":2000,"media":{"id":"m-2","metadata":{"title":"Queued Book","authorName":"Author"},"duration":224}},
+                        {"id":"book-3","libraryId":"lib-1","mediaType":"book","addedAt":3000,"updatedAt":3000,"media":{"id":"m-3","metadata":{"title":"Manual Book","authorName":"Author"},"duration":224}}
+                    ],"total":3,"limit":100,"page":0}
+                    """.utf8))
+                }
+                if path == "/api/libraries/lib-1/series" || path == "/api/libraries/lib-1/authors" {
+                    return (200, Data(#"{"results":[],"total":0}"#.utf8))
+                }
+                if path == "/api/libraries/lib-1/collections" {
+                    return (200, Data(#"{"results":[]}"#.utf8))
+                }
+                if path == "/api/libraries/lib-1/playlists" {
+                    return (200, Data(#"{"playlists":[]}"#.utf8))
+                }
+                if parts.count > 3, parts[2] == "items" {
+                    let id = parts[3]
+                    let duration = id == "book-1" ? 2.2 : 224.0
+                    if parts.last == "play" {
+                        if failPlay.withLock({ $0 }) == id {
+                            return (500, Data(#"{"error":"Server unavailable"}"#.utf8))
+                        }
+                        return (200, Data("""
+                        {"id":"s-\(id)","libraryItemId":"\(id)","displayTitle":"\(id)","duration":\(duration),"playMethod":0,
+                         "serverVersion":"2.38.0","currentTime":0,
+                         "audioTracks":[{"index":1,"duration":\(duration),"contentUrl":"/api/items/\(id)/file/1","startOffset":0}]}
+                        """.utf8))
+                    }
+                    return (200, Data(#"{"id":"\#(id)","libraryId":"lib-1","mediaType":"book","addedAt":1000,"media":{"id":"m-\#(id)","metadata":{"title":"\#(id)"},"duration":\#(duration)}}"#.utf8))
+                }
+                return (200, Data("{}".utf8))
+            }
+        }
+        let shortClip = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let longClip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
+        let session = HoldSyncURLProtocol.session()
+        let id = "test-auto-advance-\(UUID().uuidString.lowercased())"
+        let live = AccountEnvironment.live(id: id)
+        environment = AccountEnvironment(
+            id: live.id, kind: .live, keychain: live.keychain, defaults: live.defaults, settingsDefaults: live.defaults,
+            databaseURL: live.databaseURL, progressDirectory: live.progressDirectory, downloadsDirectory: live.downloadsDirectory,
+            downloadSessionIdentifier: live.downloadSessionIdentifier,
+            clientFactory: { cfg, token in
+                APIClient(
+                    baseURL: cfg.baseURL ?? URL(string: "https://stub.example.com")!,
+                    token: token,
+                    session: session,
+                    decoder: JSONDecoder(),
+                    encoder: JSONEncoder()
+                )
+            },
+            localMedia: { url in url.path.contains("/s-book-1/") ? shortClip : longClip },
+            coverSession: session
+        )
+        let created = AppModel(environment: environment)
+        created.launch()
+        await created.auth.signIn(url: "https://stub.example.com", username: "alice", password: "pw")
+        await created.syncNow()
+        model = created
+        return created
+    }
+
+    override func tearDown() async throws {
+        HoldSyncURLProtocol.releaseHeld()
+        if let model {
+            model.cancelUpNextCountdown()
+            model.player.teardown()
+            await model.player.waitForPendingServerCalls()
+        }
+        model = nil
+        environment?.eraseEverything()
+        environment = nil
+        HoldSyncURLProtocol.reset()
+    }
+
+    private func eventually(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(condition(), what, file: file, line: line)
+    }
+
+    func test_backgroundEndOfBookStartsQueuedNextBookImmediatelyUnderBackgroundTask() async throws {
+        let model = try await makeModel()
+        let first = try XCTUnwrap(model.cache.book(id: "book-1"))
+        let queued = try XCTUnwrap(model.cache.book(id: "book-2"))
+        model.queue.append(queued.id)
+        model.isInBackground = { true }
+
+        var activeTasks = 0
+        var endedTasks = 0
+        var backgroundTaskActiveWhenNextPlayed = false
+        model.player.beginBackgroundTask = { _ in
+            activeTasks += 1
+            var ended = false
+            return {
+                guard !ended else { return }
+                ended = true
+                activeTasks -= 1
+                endedTasks += 1
+            }
+        }
+        let originalOnPlay = model.player.onPlay
+        model.player.onPlay = { id in
+            originalOnPlay?(id)
+            if id == queued.id { backgroundTaskActiveWhenNextPlayed = activeTasks == 1 }
+        }
+
+        model.play(first)
+        await eventually("first book plays") { model.player.loadedItem?.id == first.id && model.player.isPlaying }
+        model.player.seek(to: 1.8)
+
+        await eventually("queued book starts playing immediately in background") {
+            model.player.loadedItem?.id == queued.id && model.player.isPlaying && endedTasks == 1
+        }
+
+        XCTAssertNil(model.upNextCountdown, "background auto-advance must not wait on a 10-second countdown")
+        XCTAssertTrue(backgroundTaskActiveWhenNextPlayed, "background task assertion must stay held until next book starts playing")
+        XCTAssertEqual(activeTasks, 0, "background task assertion must end cleanly once transition finishes")
+        XCTAssertFalse(model.queue.itemIDs.contains(queued.id), "auto-advanced book is popped from Up Next")
+        XCTAssertEqual(model.cache.progress(for: first.id)?.isFinished, true)
+    }
+
+    func test_foregroundEndOfBookStillUsesUpNextCountdown() async throws {
+        let model = try await makeModel()
+        let first = try XCTUnwrap(model.cache.book(id: "book-1"))
+        let queued = try XCTUnwrap(model.cache.book(id: "book-2"))
+        model.queue.append(queued.id)
+        model.isInBackground = { false }
+
+        model.play(first)
+        await eventually("first book plays") { model.player.loadedItem?.id == first.id && model.player.isPlaying }
+        model.player.seek(to: 1.8)
+
+        await eventually("foreground shows Up Next countdown") { model.upNextCountdown?.item.id == queued.id }
+
+        XCTAssertEqual(model.player.loadedItem?.id, first.id)
+        XCTAssertFalse(model.player.isPlaying)
+        XCTAssertEqual(model.cache.progress(for: first.id)?.isFinished, true)
+    }
+
+    func test_startingAnotherBookDuringEndOfBookSyncDoesNotMarkItFinishedOrHijackWithUpNext() async throws {
+        let model = try await makeModel()
+        let first = try XCTUnwrap(model.cache.book(id: "book-1"))
+        let queued = try XCTUnwrap(model.cache.book(id: "book-2"))
+        let manual = try XCTUnwrap(model.cache.book(id: "book-3"))
+        model.queue.append(queued.id)
+        model.isInBackground = { true }
+
+        var endedTasks = 0
+        model.player.beginBackgroundTask = { _ in
+            var ended = false
+            return {
+                guard !ended else { return }
+                ended = true
+                endedTasks += 1
+            }
+        }
+
+        model.play(first)
+        await eventually("first book plays") { model.player.loadedItem?.id == first.id && model.player.isPlaying }
+
+        // Hold the next sync request open so book-1's end-of-book sync pauses in flight.
+        HoldSyncURLProtocol.lock.withLock { HoldSyncURLProtocol.holdNextSync = true }
+        model.player.seek(to: 1.8)
+        await eventually("book-1 finishes while its sync is in flight") {
+            HoldSyncURLProtocol.lock.withLock { HoldSyncURLProtocol.heldInFlight }
+                && model.player.state == .paused && model.player.currentTime >= 2.1
+        }
+
+        // Listener manually starts book-3 while book-1's end-of-book sync is still awaiting the server.
+        model.play(manual)
+        await eventually("manual book starts playing") {
+            model.player.loadedItem?.id == manual.id && model.player.isPlaying
+        }
+
+        // Release book-1's sync and wait for its end-of-book handler to complete.
+        HoldSyncURLProtocol.releaseHeld()
+        await eventually("book-1 end-of-book transition finishes") { endedTasks == 1 }
+        await model.player.waitForPendingServerCalls()
+
+        XCTAssertEqual(model.cache.progress(for: first.id)?.isFinished, true, "book-1 is marked finished")
+        XCTAssertNotEqual(model.cache.progress(for: manual.id)?.isFinished, true, "newly started book-3 must never be marked finished")
+        XCTAssertEqual(model.player.loadedItem?.id, manual.id, "Up Next must not hijack book-3")
+        XCTAssertTrue(model.player.isPlaying, "book-3 playback must continue uninterrupted")
+        XCTAssertNil(model.upNextCountdown, "no countdown may appear over book-3")
+        XCTAssertEqual(model.queue.itemIDs, [queued.id], "Up Next queue must remain untouched")
+    }
+
+    func test_failedBackgroundAutoAdvanceToastsOnce() async throws {
+        let model = try await makeModel()
+        let first = try XCTUnwrap(model.cache.book(id: "book-1"))
+        let queued = try XCTUnwrap(model.cache.book(id: "book-2"))
+        model.queue.append(queued.id)
+        model.isInBackground = { true }
+
+        var endedTasks = 0
+        model.player.beginBackgroundTask = { _ in
+            var ended = false
+            return {
+                guard !ended else { return }
+                ended = true
+                endedTasks += 1
+            }
+        }
+
+        let originalOnError = model.player.onPlaybackError
+        var errorCallbacks = 0
+        var toastedAfterError: String?
+        model.player.onPlaybackError = { message in
+            errorCallbacks += 1
+            originalOnError?(message)
+            toastedAfterError = model.toast
+            // Clear the toast triggered by `onPlaybackError`; if `bookFinished`
+            // calls `showToast` a second time after `load()` fails, `model.toast`
+            // will become non-nil again.
+            model.toast = nil
+        }
+
+        failPlayItemID.withLock { $0 = queued.id }
+
+        model.play(first)
+        await eventually("first book plays") { model.player.loadedItem?.id == first.id && model.player.isPlaying }
+        model.player.seek(to: 1.8)
+
+        await eventually("end-of-book transition finishes after failed auto-advance") { endedTasks == 1 }
+        XCTAssertEqual(errorCallbacks, 1)
+        XCTAssertNotNil(toastedAfterError, "onPlaybackError should show the failure toast")
+        XCTAssertNil(model.toast, "bookFinished must not show a duplicate toast after onPlaybackError already toasted")
     }
 }

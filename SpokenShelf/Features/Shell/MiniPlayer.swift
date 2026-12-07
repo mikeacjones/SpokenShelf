@@ -77,7 +77,7 @@ struct MiniPlayer: View {
     }
 }
 
-/// Download progress, sleep timer or author, under the title.
+/// Playback error, download progress, sleep timer or author, under the title.
 private struct MiniStatusLine: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(DownloadStore.self) private var downloads
@@ -85,17 +85,23 @@ private struct MiniStatusLine: View {
 
     var body: some View {
         Group {
-            if let item = player.loadedItem, let record = downloads.record(for: item.id), record.isActive {
+            if let error = player.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("mini.error")
+            } else if let item = player.loadedItem, let record = downloads.record(for: item.id), record.isActive {
                 Text("Downloading \(Int(record.progress * 100))%")
+                    .foregroundStyle(.secondary)
             } else if sleepTimer.isActive, let remaining = sleepTimer.remaining {
                 let _ = sleepTimer.tickCount
                 Label(TimeFormat.clock(remaining), systemImage: "moon.zzz")
+                    .foregroundStyle(.secondary)
             } else {
                 Text(player.loadedItem?.authorName ?? "")
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
         .lineLimit(1)
     }
 }
@@ -118,13 +124,18 @@ private struct MiniProgressLine: View {
     }
 }
 
-/// Play/pause wherever it appears. Reads only `state`.
+/// Play/pause/retry wherever it appears. Reads only `state` and `lastError`.
 struct PlayPauseButton: View {
     enum Size { case mini, large }
     let size: Size
 
     @Environment(AppModel.self) private var model
     @Environment(PlayerEngine.self) private var player
+
+    private var isFailed: Bool {
+        if case .failed = player.state { return true }
+        return false
+    }
 
     var body: some View {
         Button {
@@ -133,6 +144,10 @@ struct PlayPauseButton: View {
             Group {
                 if player.state == .loading {
                     ProgressView()
+                } else if isFailed {
+                    Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(.orange)
+                        .contentTransition(.symbolEffect(.replace))
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .contentTransition(.symbolEffect(.replace))
@@ -143,8 +158,9 @@ struct PlayPauseButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-        .accessibilityValue(player.loadedItem?.title ?? "")
+        .disabled(player.state == .loading)
+        .accessibilityLabel(player.isPlaying ? "Pause" : (isFailed ? "Retry playback" : "Play"))
+        .accessibilityValue(player.lastError ?? player.loadedItem?.title ?? "")
         .accessibilityIdentifier(size == .mini ? "mini.playPause" : "player.playPause")
     }
 }

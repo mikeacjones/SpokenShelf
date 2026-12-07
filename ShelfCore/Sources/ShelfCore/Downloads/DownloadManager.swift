@@ -2,17 +2,15 @@ import Foundation
 
 /// Downloads audiobook files for offline play.
 ///
-/// A book is one transfer per audio file. With the system's background
-/// session, every file is handed to the system as soon as the book is
-/// asked for, and the session itself runs a few at a time. That matters:
-/// a transfer started while the app is in the background is treated by
-/// the system as one that can wait, for Wi-Fi and for power, whatever
-/// the session asks for. A manager that started each next file as one
-/// finished would start most of a book's files in the background, and
-/// on cellular they sat there until the app was next opened. With any
-/// other transport at most `maxConcurrentTransfers` run at once and the
-/// rest wait in the record as `queued`. A record completes when every
-/// file is in the downloads folder at the size the server reported.
+/// A book is one transfer per audio file. At most `maxConcurrentTransfers`
+/// run at once across all books; the remaining parts wait in the record as
+/// `queued` and start as earlier transfers finish. Keeping an explicit cap
+/// here matters even for the system's background session because HTTP/2
+/// multiplexes streams over a single TCP connection and bypasses
+/// `httpMaximumConnectionsPerHost`, so launching every file of a multi-track
+/// book at once overwhelms reverse proxies and request timeouts. A record
+/// completes when every file is in the downloads folder at the size the
+/// server reported.
 ///
 /// Failures are sorted by kind. Network trouble, 5xx, 429 and short files
 /// are retried with exponential backoff, from resume data when the
@@ -33,10 +31,8 @@ public final class DownloadManager {
     public let store: DownloadStore
     private let transport: DownloadTransport
 
-    /// Transfers this manager lets run at once across every book. Without
-    /// limit for the system's background session, which keeps its own
-    /// count (`URLSessionDownloadTransport.connectionsAtOnce`).
-    public var maxConcurrentTransfers = 3
+    /// Transfers this manager lets run at once across every book.
+    public var maxConcurrentTransfers = URLSessionDownloadTransport.connectionsAtOnce
     /// Retries per file for transient failures before the book fails.
     private let maxRetries = 5
     /// Seconds to wait before retry number `attempt` (1-based).
@@ -52,6 +48,9 @@ public final class DownloadManager {
     public var localSourceProvider: (@Sendable (URL) -> URL?)?
     /// The server's custom request headers (proxies that need one).
     public var extraHeaders: @MainActor () -> [String: String] = { [:] }
+    /// The server's current base address, used to retarget paused or failed
+    /// downloads when the server address changes.
+    public var serverBaseURL: @MainActor () -> URL? = { nil }
 
     private struct PartKey: Hashable {
         let recordID: String
@@ -97,7 +96,6 @@ public final class DownloadManager {
     ) {
         self.store = store
         self.transport = transport ?? URLSessionDownloadTransport(identifier: identifier)
-        if transport == nil { maxConcurrentTransfers = .max }
         self.refreshToken = refreshToken
         self.localSourceProvider = localSourceProvider
         self.retryDelay = retryDelay
@@ -150,7 +148,7 @@ public final class DownloadManager {
             // Read after the request above, which refreshes an expired token.
             token: auth.token,
             allowsCellular: allowsCellular,
-            coverURL: service.coverURL(itemId: item.id),
+            coverURL: service.coverURL(for: item),
             chapters: expanded.media.chapters
         )
     }
@@ -204,9 +202,11 @@ public final class DownloadManager {
         )
         record.recomputeBytes()
         if let token, !token.isEmpty { tokens[item.id] = token } else { tokens.removeValue(forKey: item.id) }
-        store.upsert(record)
+        store.batch {
+            store.upsert(record)
+            pump()
+        }
         if let coverURL { prefetchCover?(coverURL) }
-        pump()
     }
 
     /// Stops the book's transfers but keeps what was downloaded: finished
@@ -257,8 +257,10 @@ public final class DownloadManager {
             record.recomputeBytes()
         }
         record.status = .paused
-        store.upsert(record)
-        pump()
+        store.batch {
+            store.upsert(record)
+            pump()
+        }
     }
 
     /// Lets go of what a paused or failed download kept of the sign-in
@@ -300,8 +302,10 @@ public final class DownloadManager {
         refreshedAfter401 = refreshedAfter401.filter { $0.recordID != id }
         record.status = .queued
         record.lastError = nil
-        store.upsert(record)
-        pump()
+        store.batch {
+            store.upsert(record)
+            pump()
+        }
     }
 
     /// Stops the book and removes everything downloaded for it. The record
@@ -322,8 +326,10 @@ public final class DownloadManager {
         record.recomputeBytes()
         record.status = .paused
         record.completedAt = nil
-        store.upsert(record)
-        pump()
+        store.batch {
+            store.upsert(record)
+            pump()
+        }
     }
 
     /// Stops the book and deletes its record, files and resume data.
@@ -374,18 +380,20 @@ public final class DownloadManager {
     /// a book, until every slot is taken.
     private func pump() {
         guard hasAdoptedExistingTasks else { return }
-        let books = store.records.values
-            .filter(\.isActive)
-            .sorted { $0.startedAt != $1.startedAt ? $0.startedAt < $1.startedAt : $0.id < $1.id }
-        for book in books {
-            for part in book.resolvedParts where part.state == .queued {
-                guard running.count < maxConcurrentTransfers else { break }
-                let key = PartKey(recordID: book.id, partIndex: part.index)
-                if waitingToRetry.contains(key) || awaitingResumeData.contains(key) || running[key] != nil { continue }
-                startTransfer(key)
+        store.batch {
+            let books = store.records.values
+                .filter(\.isActive)
+                .sorted { $0.startedAt != $1.startedAt ? $0.startedAt < $1.startedAt : $0.id < $1.id }
+            for book in books {
+                for part in book.resolvedParts where part.state == .queued {
+                    guard running.count < maxConcurrentTransfers else { break }
+                    let key = PartKey(recordID: book.id, partIndex: part.index)
+                    if waitingToRetry.contains(key) || awaitingResumeData.contains(key) || running[key] != nil { continue }
+                    startTransfer(key)
+                }
             }
+            refreshBookStatuses()
         }
-        refreshBookStatuses()
     }
 
     /// A book with a file in flight is `downloading`; one whose files are
@@ -409,10 +417,19 @@ public final class DownloadManager {
               let part = record.parts?[position], part.state == .queued
         else { return }
         guard let urlString = part.remoteURL ?? (position == 0 ? record.remoteURL : nil),
-              let url = URL(string: urlString)
+              let storedURL = URL(string: urlString)
         else {
             failBook(key.recordID, message: "This download is missing its file address; download the book again")
             return
+        }
+        let url = Self.resolvedURL(for: storedURL, serverBaseURL: serverBaseURL())
+        let urlChanged = url != storedURL
+        if urlChanged {
+            record.parts?[position].remoteURL = url.absoluteString
+            if position == 0 { record.remoteURL = url.absoluteString }
+            record.parts?[position].downloadedBytes = 0
+            record.progressHighWater = nil
+            record.recomputeBytes()
         }
         record.parts?[position].state = .downloading
         record.status = .downloading
@@ -430,13 +447,42 @@ public final class DownloadManager {
         if let token = tokens[key.recordID], !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let resumeData = store.resumeData(recordID: key.recordID, partIndex: key.partIndex)
-        if resumeData != nil {
-            // Consumed: the new transfer leaves fresh resume data if it
-            // fails again.
+        let resumeData = urlChanged ? nil : store.resumeData(recordID: key.recordID, partIndex: key.partIndex)
+        if urlChanged || resumeData != nil {
+            // Drop stale resume data (which embeds the old URL) or consume it
+            // for this transfer; a new failure will leave fresh resume data.
             store.removeResumeData(recordID: key.recordID, partIndex: key.partIndex)
         }
         running[key] = transport.start(request, resumeData: resumeData, tag: tag, notBefore: notBefore)
+    }
+
+    /// Rebuilds a stored file URL against the current server base address,
+    /// replacing scheme, host, port, and any subdirectory prefix while keeping
+    /// the Audiobookshelf path and query intact.
+    nonisolated static func resolvedURL(for storedURL: URL, serverBaseURL: URL?) -> URL {
+        guard let serverBaseURL,
+              let storedComps = URLComponents(url: storedURL, resolvingAgainstBaseURL: false),
+              let baseComps = URLComponents(url: serverBaseURL, resolvingAgainstBaseURL: false),
+              baseComps.host?.isEmpty == false
+        else { return storedURL }
+
+        let storedPath = storedComps.percentEncodedPath
+        let relativePath: String
+        if let marker = ["/api/", "/s/item/", "/public/"].compactMap({ storedPath.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) {
+            relativePath = String(storedPath[marker.lowerBound...])
+        } else {
+            relativePath = storedPath.hasPrefix("/") ? storedPath : "/" + storedPath
+        }
+
+        let basePath = ServerConfig.strippingTrailingSlashes(baseComps.percentEncodedPath)
+        var result = URLComponents()
+        result.scheme = baseComps.scheme
+        result.host = baseComps.host
+        result.port = baseComps.port
+        result.percentEncodedPath = basePath + relativePath
+        result.percentEncodedQuery = storedComps.percentEncodedQuery
+        result.fragment = storedComps.fragment
+        return result.url ?? storedURL
     }
 
     private func copyLocalSource(_ source: URL, key: PartKey, tag: String) {
@@ -482,26 +528,28 @@ public final class DownloadManager {
     private func adoptExistingTasks() {
         transport.existingTasks { [weak self] existing in
             guard let self else { return }
-            for task in existing {
-                guard let tag = TaskTag(task.tag) else { continue }
-                let key = PartKey(recordID: tag.recordID, partIndex: tag.partIndex)
-                guard var record = self.store.record(for: tag.recordID), record.isActive, self.running[key] == nil else {
-                    self.transport.cancel(taskID: task.id, producingResumeData: false) { _ in }
-                    continue
+            self.store.batch {
+                for task in existing {
+                    guard let tag = TaskTag(task.tag) else { continue }
+                    let key = PartKey(recordID: tag.recordID, partIndex: tag.partIndex)
+                    guard var record = self.store.record(for: tag.recordID), record.isActive, self.running[key] == nil else {
+                        self.transport.cancel(taskID: task.id, producingResumeData: false) { _ in }
+                        continue
+                    }
+                    if record.parts == nil { record.parts = record.resolvedParts }
+                    guard let position = record.parts?.firstIndex(where: { $0.index == tag.partIndex }),
+                          record.parts?[position].state != .complete
+                    else {
+                        self.transport.cancel(taskID: task.id, producingResumeData: false) { _ in }
+                        continue
+                    }
+                    record.parts?[position].state = .downloading
+                    self.store.upsert(record)
+                    self.running[key] = task.id
                 }
-                if record.parts == nil { record.parts = record.resolvedParts }
-                guard let position = record.parts?.firstIndex(where: { $0.index == tag.partIndex }),
-                      record.parts?[position].state != .complete
-                else {
-                    self.transport.cancel(taskID: task.id, producingResumeData: false) { _ in }
-                    continue
-                }
-                record.parts?[position].state = .downloading
-                self.store.upsert(record)
-                self.running[key] = task.id
+                self.hasAdoptedExistingTasks = true
+                self.pump()
             }
-            self.hasAdoptedExistingTasks = true
-            self.pump()
             Task { @MainActor [weak self] in
                 guard let grace = self?.relaunchGrace else { return }
                 if grace > 0 { try? await Task.sleep(nanoseconds: UInt64(grace * 1_000_000_000)) }
@@ -511,20 +559,22 @@ public final class DownloadManager {
     }
 
     private func requeueStrandedParts() {
-        for book in store.records.values where book.isActive {
-            var record = book
-            if record.parts == nil { record.parts = record.resolvedParts }
-            var changed = book.parts == nil
-            for position in record.parts?.indices ?? (0..<0) {
-                guard let part = record.parts?[position], part.state == .downloading else { continue }
-                if running[PartKey(recordID: book.id, partIndex: part.index)] == nil {
-                    record.parts?[position].state = .queued
-                    changed = true
+        store.batch {
+            for book in store.records.values where book.isActive {
+                var record = book
+                if record.parts == nil { record.parts = record.resolvedParts }
+                var changed = book.parts == nil
+                for position in record.parts?.indices ?? (0..<0) {
+                    guard let part = record.parts?[position], part.state == .downloading else { continue }
+                    if running[PartKey(recordID: book.id, partIndex: part.index)] == nil {
+                        record.parts?[position].state = .queued
+                        changed = true
+                    }
                 }
+                if changed { store.upsert(record) }
             }
-            if changed { store.upsert(record) }
+            pump()
         }
-        pump()
     }
 
     // MARK: - Transfer events
@@ -540,18 +590,22 @@ public final class DownloadManager {
                 return
             }
             running.removeValue(forKey: key)
-            finish(key, file: file, statusCode: statusCode, responseBytes: expectedBytes, isLocal: isLocal)
-            pump()
+            store.batch {
+                finish(key, file: file, statusCode: statusCode, responseBytes: expectedBytes, isLocal: isLocal)
+                pump()
+            }
         case let .failed(taskID, tag, failure, resumeData):
             guard let (key, _) = accept(taskID: taskID, tag: tag) else { return }
             running.removeValue(forKey: key)
             if let resumeData { store.saveResumeData(resumeData, recordID: key.recordID, partIndex: key.partIndex) }
-            if failure.isTransient {
-                retry(key, reason: failure.message)
-            } else {
-                failBook(key.recordID, message: failure.message)
+            store.batch {
+                if failure.isTransient {
+                    retry(key, reason: failure.message)
+                } else {
+                    failBook(key.recordID, message: failure.message)
+                }
+                pump()
             }
-            pump()
         }
     }
 

@@ -74,7 +74,7 @@ final class UnifiedLibrary {
     private func entries(of source: Source) -> [Entry] {
         source.books.map {
             Entry(book: $0, accountID: source.id, accountLabel: source.label, progress: source.progress[$0.id],
-                  coverURL: source.base?.appendingPathComponent("api/items/\($0.id)/cover"))
+                  coverURL: LibraryService.coverURL(for: $0, base: source.base))
         }
     }
 

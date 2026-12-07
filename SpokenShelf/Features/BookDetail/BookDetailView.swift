@@ -260,9 +260,17 @@ private struct PrimaryActions: View {
             .accessibilityIdentifier("detail.play")
             .accessibilitySortPriority(6)
             if !playable {
-                Text(model.notPlayableNote)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if item.isUnavailable {
+                    Label(model.notPlayableNote(for: item), systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("detail.unavailable")
+                } else {
+                    Text(model.notPlayableNote(for: item))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             DownloadRow(item: item)
         }
@@ -410,7 +418,7 @@ private struct PhoneDownloadButton: View {
             default:
                 DownloadButton(title: alone ? "Download" : "iPhone", name: name, state: "Not downloaded",
                                symbol: "arrow.down.circle", start: { model.download(item) }) {}
-                    .disabled(model.cache.isOffline)
+                    .disabled(model.cache.isOffline || item.isUnavailable)
             }
         }
         .accessibilityIdentifier("detail.download")
@@ -435,6 +443,7 @@ private struct WatchDownloadButton: View {
             case .notOnWatch:
                 DownloadButton(title: "Apple Watch", name: name, state: "Not downloaded", symbol: "arrow.down.circle",
                                start: { model.downloadToWatch(item) }) {}
+                    .disabled(item.isUnavailable)
             case .waiting:
                 DownloadButton(title: "Apple Watch", name: name, state: "Waiting for your watch", symbol: "clock") {
                     Button("Cancel", systemImage: "xmark") { watch.remove(item.id) }

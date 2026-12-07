@@ -22,7 +22,7 @@ final class NowPlayingFrameworkPublisher: NowPlayingPublishing {
 
     private weak var player: PlayerEngine?
     private var policy = RemoteControlPolicy()
-    private let model = Model()
+    let model = Model()
     private var session: MediaSession<Model>?
     private let artwork: NowPlayingArtworkLoader
     private var contentKey: String?
@@ -80,9 +80,11 @@ final class NowPlayingFrameworkPublisher: NowPlayingPublishing {
             self?.refreshMetadata()
         }
         let chapter = player.currentChapterIndex.map { ($0 + 1, player.chapters.count) }
-        let key = "\(item.id)|\(player.duration)|\(chapter.map { "\($0.0)/\($0.1)" } ?? "-")|\(artwork.image != nil)"
+        let coverKey = artwork.image != nil ? (artwork.version ?? "1") : "none"
+        let key = "\(item.id)|\(item.title)|\(item.authorName)|\(player.duration)|\(chapter.map { "\($0.0)/\($0.1)" } ?? "-")|\(coverKey)"
         if key != contentKey {
             contentKey = key
+            let artworkID = artwork.version.map { "\(item.id)-cover-\($0)" } ?? "\(item.id)-cover"
             var content = BookContent(
                 id: item.id,
                 title: item.title,
@@ -91,7 +93,7 @@ final class NowPlayingFrameworkPublisher: NowPlayingPublishing {
                 duration: player.duration > 0 ? .finite(player.duration) : nil,
                 artwork: artwork.image?.cgImage.map { cgImage in
                     let image = cgImage
-                    return Artwork(id: "\(item.id)-cover") { _ in try ArtworkRepresentation(cgImage: image) }
+                    return Artwork(id: artworkID) { _ in try ArtworkRepresentation(cgImage: image) }
                 }
             )
             content.chapter = chapter
@@ -105,6 +107,9 @@ final class NowPlayingFrameworkPublisher: NowPlayingPublishing {
 
     func refreshElapsed() {
         guard let player else { return }
+        if player.loadedItem != nil, !publishedChapterMatches(player) {
+            return refreshMetadata()
+        }
         let state: MediaPlaybackSnapshot.PlaybackState
         switch player.state {
         case .playing: state = .playing(rate: player.rate)
@@ -117,6 +122,12 @@ final class NowPlayingFrameworkPublisher: NowPlayingPublishing {
             elapsedTime: player.currentTime,
             timestamp: Date()
         )
+    }
+
+    private func publishedChapterMatches(_ player: PlayerEngine) -> Bool {
+        guard let content = model.content as? BookContent else { return false }
+        let expected = player.currentChapterIndex.map { ($0 + 1, player.chapters.count) }
+        return content.chapter?.current == expected?.0 && content.chapter?.total == expected?.1
     }
 
     func clear() {

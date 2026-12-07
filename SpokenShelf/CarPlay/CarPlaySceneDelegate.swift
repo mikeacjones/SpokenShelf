@@ -216,7 +216,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let progress = model.cache.progress(for: book.id)
         let playable = model.isPlayable(book)
         row.setDetailText(playable ? [book.authorName, BookAccessibility.status(book, progress: progress, time: model.listeningTime)].filter { !$0.isEmpty }.joined(separator: " · ")
-            : "Not downloaded")
+            : (book.isUnavailable ? "Unavailable on server" : "Not downloaded"))
         row.playbackProgress = progress?.isFinished == true ? 1 : CGFloat(progress?.effectiveProgress ?? 0)
         row.isPlaying = model.player.loadedItem?.id == book.id && model.player.isPlaying
         row.isEnabled = playable

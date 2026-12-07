@@ -70,6 +70,91 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(item.duration, 23813.68, accuracy: 0.01)
         XCTAssertTrue(item.coverAvailable)
         XCTAssertEqual(item.shownTags, ["Science"])
+        XCTAssertTrue(item.isPlayableAudiobook)
+        XCTAssertFalse(item.isUnavailable)
+    }
+
+    func test_libraryItemDecodesMissingAndInvalidFlags() throws {
+        func decodeItem(flags: String, duration: Double = 3600, numTracks: Int = 1, numAudioFiles: Int = 1) throws -> ShelfCore.LibraryItem {
+            try decode(ShelfCore.LibraryItem.self, from: """
+            {
+              "id": "book-1",
+              "libraryId": "lib1",
+              "mediaType": "book",
+              "addedAt": 1711324512862,
+              \(flags)
+              "media": {
+                "id": "m1",
+                "metadata": { "title": "Lost Book", "authorName": "Author" },
+                "numTracks": \(numTracks), "numAudioFiles": \(numAudioFiles), "duration": \(duration)
+              }
+            }
+            """)
+        }
+
+        let missing = try decodeItem(flags: #""isMissing": true, "isInvalid": false,"#)
+        XCTAssertEqual(missing.isMissing, true)
+        XCTAssertEqual(missing.isInvalid, false)
+        XCTAssertTrue(missing.isUnavailable)
+        XCTAssertFalse(missing.isPlayableAudiobook, "missing items are not playable audiobooks for series counts/next-book")
+        XCTAssertTrue(missing.isLibraryBook, "missing audiobooks stay in the library cache so the UI can flag them")
+
+        let invalid = try decodeItem(flags: #""isMissing": false, "isInvalid": true,"#)
+        XCTAssertEqual(invalid.isMissing, false)
+        XCTAssertEqual(invalid.isInvalid, true)
+        XCTAssertTrue(invalid.isUnavailable)
+        XCTAssertFalse(invalid.isPlayableAudiobook)
+        XCTAssertTrue(invalid.isLibraryBook)
+
+        let zeroDurationInvalid = try decodeItem(flags: #""isMissing": false, "isInvalid": true,"#, duration: 0, numTracks: 0, numAudioFiles: 0)
+        XCTAssertTrue(zeroDurationInvalid.isUnavailable)
+        XCTAssertFalse(zeroDurationInvalid.isPlayableAudiobook)
+        XCTAssertTrue(zeroDurationInvalid.isLibraryBook, "zero-duration invalid books stay in the library cache so the UI can flag them")
+
+        let validEbook = try decodeItem(flags: #""isMissing": false, "isInvalid": false,"#, duration: 0, numTracks: 0, numAudioFiles: 0)
+        XCTAssertFalse(validEbook.isUnavailable)
+        XCTAssertFalse(validEbook.isPlayableAudiobook)
+        XCTAssertFalse(validEbook.isLibraryBook, "valid ebook-only items remain excluded")
+
+        let normal = try decodeItem(flags: #""isMissing": false, "isInvalid": false,"#)
+        XCTAssertEqual(normal.isMissing, false)
+        XCTAssertEqual(normal.isInvalid, false)
+        XCTAssertFalse(normal.isUnavailable)
+        XCTAssertTrue(normal.isPlayableAudiobook)
+        XCTAssertTrue(normal.isLibraryBook)
+
+        let omitted = try decodeItem(flags: "")
+        XCTAssertNil(omitted.isMissing)
+        XCTAssertNil(omitted.isInvalid)
+        XCTAssertFalse(omitted.isUnavailable)
+    }
+
+    func test_libraryItemPlayableAudiobookExcludesEbooksAndZeroDuration() throws {
+        func item(mediaType: String = "book", duration: Double? = 3600, numAudioFiles: Int? = 1, numTracks: Int? = 1) -> ShelfCore.LibraryItem {
+            ShelfCore.LibraryItem(
+                id: "id", libraryId: "lib", mediaType: mediaType, addedAt: 1, updatedAt: nil,
+                media: Media(
+                    id: "m",
+                    metadata: MediaMetadata(
+                        title: "Title", subtitle: nil, authorName: "Author", narratorName: nil, seriesName: nil,
+                        genres: nil, publishedYear: nil, description: nil, isbn: nil, asin: nil, language: nil,
+                        explicit: nil, abridged: nil
+                    ),
+                    coverPath: nil, tags: nil, numTracks: numTracks, numAudioFiles: numAudioFiles,
+                    numChapters: nil, duration: duration, size: nil
+                ),
+                numFiles: nil, size: nil
+            )
+        }
+
+        XCTAssertTrue(item(duration: 3600, numAudioFiles: 1, numTracks: 1).isPlayableAudiobook, "single-file audiobook")
+        XCTAssertTrue(item(duration: 14_400, numAudioFiles: 12, numTracks: 12).isPlayableAudiobook, "multi-file audiobook")
+        XCTAssertTrue(item(duration: 3600, numAudioFiles: nil, numTracks: nil).isPlayableAudiobook, "expanded/minimal payload with positive duration")
+        XCTAssertFalse(item(duration: 0, numAudioFiles: 0, numTracks: 0).isPlayableAudiobook, "ebook-only item")
+        XCTAssertFalse(item(duration: nil, numAudioFiles: nil, numTracks: nil).isPlayableAudiobook, "missing duration")
+        XCTAssertFalse(item(duration: 3600, numAudioFiles: 0, numTracks: 1).isPlayableAudiobook, "zero audio files")
+        XCTAssertFalse(item(duration: 3600, numAudioFiles: 1, numTracks: 0).isPlayableAudiobook, "zero tracks")
+        XCTAssertFalse(item(mediaType: "podcast", duration: 3600, numAudioFiles: 1, numTracks: 1).isPlayableAudiobook, "podcast item")
     }
 
     /// Tags may be edited with `update`, unless the account is limited
@@ -145,12 +230,60 @@ final class ModelDecodingTests: XCTestCase {
         let resp = try decode(CollectionsResponse.self, from: json)
         XCTAssertEqual(resp.results.first?.name, "Sci-Fi Epics")
         XCTAssertEqual(resp.results.first?.books?.count, 0)
+        XCTAssertEqual(resp.total, 1)
+        XCTAssertEqual(resp.limit, 100)
+        XCTAssertEqual(resp.page, 0)
+    }
+
+    func test_collections_decode_minimal_and_malformed_books_preserving_order() throws {
+        let json = """
+        {"results": [{
+          "id": "c1", "name": "Reading Order",
+          "books": [
+            {"id": "b3"},
+            {"id": "b1", "media": "unexpected-shape"},
+            null,
+            {"title": "missing-id"},
+            {"id": "b2", "libraryId": "lib1", "mediaType": "book"}
+          ],
+          "createdAt": 42
+        }, {
+          "id": "c2", "name": "Second",
+          "books": [{"id": "b9"}]
+        }], "total": 2, "limit": 100, "page": 0}
+        """
+        let resp = try decode(CollectionsResponse.self, from: json)
+        XCTAssertEqual(resp.results.map(\.id), ["c1", "c2"])
+        XCTAssertEqual(resp.results[0].books?.map(\.id), ["b3", "b1", "b2"])
+        XCTAssertEqual(resp.results[1].books?.map(\.id), ["b9"])
     }
 }
 
 final class CoverURLTests: XCTestCase {
     private func service(_ url: String, token: String?) -> LibraryService {
         LibraryService(client: APIClient.default(config: ServerConfig(url: url, username: "u"), token: token))
+    }
+
+    private func item(id: String = "abc", coverPath: String?, updatedAt: Int64? = 1_700_000_000_000) -> ShelfCore.LibraryItem {
+        ShelfCore.LibraryItem(
+            id: id,
+            libraryId: "lib",
+            mediaType: "book",
+            addedAt: 1_690_000_000_000,
+            updatedAt: updatedAt,
+            media: Media(
+                id: "m-\(id)",
+                metadata: MediaMetadata(
+                    title: "Book", subtitle: nil, authorName: "Author", narratorName: nil,
+                    seriesName: nil, genres: nil, publishedYear: nil, description: nil,
+                    isbn: nil, asin: nil, language: nil, explicit: nil, abridged: nil
+                ),
+                coverPath: coverPath,
+                tags: nil, numTracks: 1, numAudioFiles: 1, numChapters: 1, duration: 100, size: nil
+            ),
+            numFiles: nil,
+            size: nil
+        )
     }
 
     func test_cover_url_never_carries_the_token() {
@@ -161,6 +294,43 @@ final class CoverURLTests: XCTestCase {
     func test_cover_url_keeps_a_server_subpath() {
         let url = service("https://example.com/audiobookshelf", token: nil).coverURL(itemId: "abc")
         XCTAssertEqual(url?.absoluteString, "https://example.com/audiobookshelf/api/items/abc/cover")
+    }
+
+    func test_cover_url_for_item_is_nil_when_server_reports_no_cover() {
+        let svc = service("https://example.com", token: "tok")
+        XCTAssertNil(svc.coverURL(for: item(coverPath: nil)))
+        XCTAssertNil(svc.coverURL(for: item(coverPath: "")))
+        XCTAssertNil(LibraryService.coverURL(for: item(coverPath: nil), base: URL(string: "https://example.com")))
+    }
+
+    func test_cover_url_for_item_includes_stable_freshness_token_and_changes_on_metadata_updates() throws {
+        let svc = service("https://example.com/audiobookshelf/", token: "secret-tok")
+        let original = item(coverPath: "/metadata/items/abc/cover.jpg", updatedAt: 1_700_000_000_000)
+        let same = item(coverPath: "/metadata/items/abc/cover.jpg", updatedAt: 1_700_000_000_000)
+        let touched = item(coverPath: "/metadata/items/abc/cover.jpg", updatedAt: 1_700_000_050_000)
+        let replacedPath = item(coverPath: "/metadata/items/abc/cover.png", updatedAt: 1_700_000_000_000)
+        let noTimestampV1 = item(coverPath: "/metadata/items/abc/cover.jpg", updatedAt: nil)
+        let noTimestampV2 = item(coverPath: "/metadata/items/abc/cover.png", updatedAt: nil)
+
+        let url1 = try XCTUnwrap(svc.coverURL(for: original))
+        let urlSame = try XCTUnwrap(svc.coverURL(for: same))
+        let urlTouched = try XCTUnwrap(svc.coverURL(for: touched))
+        let urlReplacedPath = try XCTUnwrap(svc.coverURL(for: replacedPath))
+        let urlNoTs1 = try XCTUnwrap(svc.coverURL(for: noTimestampV1))
+        let urlNoTs2 = try XCTUnwrap(svc.coverURL(for: noTimestampV2))
+
+        XCTAssertEqual(url1.path, "/audiobookshelf/api/items/abc/cover")
+        XCTAssertFalse(url1.absoluteString.contains("secret-tok"))
+        XCTAssertNotNil(URLComponents(url: url1, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "ts" })?.value)
+        XCTAssertEqual(url1, urlSame, "identical metadata keeps a stable cache key")
+        XCTAssertNotEqual(url1, urlTouched, "an updatedAt change busts cached covers")
+        XCTAssertNotEqual(url1, urlReplacedPath, "a coverPath change busts cached covers")
+        XCTAssertNotEqual(urlNoTs1, urlNoTs2, "a coverPath change busts cached covers even when updatedAt is absent")
+        XCTAssertEqual(
+            url1,
+            LibraryService.coverURL(for: original, base: URL(string: "https://example.com/audiobookshelf/")),
+            "instance and static cover URL builders produce the same cache key"
+        )
     }
 }
 

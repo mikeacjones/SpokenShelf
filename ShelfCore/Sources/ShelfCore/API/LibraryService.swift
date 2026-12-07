@@ -63,10 +63,33 @@ public struct LibraryService: Sendable {
     public func lists(_ kind: BookList.Kind, libraryID: String) async throws -> [ServerList] {
         switch kind {
         case .collection:
-            let response: CollectionsResponse = try await client.get("/api/libraries/\(libraryID)/collections")
-            return response.results.map {
-                ServerList(id: $0.id, name: $0.name, description: $0.description, bookIDs: ($0.books ?? []).map(\.id), createdAt: $0.createdAt)
+            var all: [ServerList] = []
+            var seenIDs = Set<String>()
+            var page = 0
+            var fetched = 0
+            let pageSize = 100
+            while true {
+                try Task.checkCancellation()
+                let response: CollectionsResponse = try await client.get(
+                    "/api/libraries/\(libraryID)/collections",
+                    query: [
+                        URLQueryItem(name: "minified", value: "1"),
+                        URLQueryItem(name: "limit", value: String(pageSize)),
+                        URLQueryItem(name: "page", value: String(page)),
+                    ]
+                )
+                let fresh = response.results.filter { seenIDs.insert($0.id).inserted }
+                all.append(contentsOf: fresh.map(\.serverList))
+                fetched += response.rawCount
+                guard let total = response.total,
+                      response.rawCount > 0,
+                      fetched < total,
+                      !fresh.isEmpty,
+                      response.page.map({ $0 == page }) ?? true
+                else { break }
+                page += 1
             }
+            return all
         case .playlist:
             let response: PlaylistsResponse = try await client.get("/api/libraries/\(libraryID)/playlists")
             return response.results.map(\.serverList)
@@ -79,7 +102,7 @@ public struct LibraryService: Sendable {
         switch kind {
         case .collection:
             let made: AbsCollection = try await client.post("/api/collections", body: CollectionBody(libraryId: libraryID, name: name, books: bookIDs))
-            return ServerList(id: made.id, name: made.name, description: made.description, bookIDs: (made.books ?? []).map(\.id), createdAt: made.createdAt)
+            return made.serverList
         case .playlist:
             let made: AbsPlaylist = try await client.post("/api/playlists", body: PlaylistBody(libraryId: libraryID, name: name, items: bookIDs.map(PlaylistBody.Item.init)))
             return made.serverList
@@ -143,8 +166,8 @@ public struct LibraryService: Sendable {
         return resp.media.chapters ?? []
     }
 
-    public func startPlaybackSession(itemId: String, deviceId: String) async throws -> PlaybackSession {
-        try await client.post("/api/items/\(itemId)/play", body: StartSessionRequest.ios(deviceId: deviceId))
+    public func startPlaybackSession(itemId: String, deviceId: String, forceTranscode: Bool = false) async throws -> PlaybackSession {
+        try await client.post("/api/items/\(itemId)/play", body: StartSessionRequest.ios(deviceId: deviceId, forceTranscode: forceTranscode))
     }
 
     public func updateProgress(itemId: String, update: MediaProgressUpdate) async throws {
@@ -242,6 +265,25 @@ public struct LibraryService: Sendable {
     /// of logs and keeps the URL stable as a cache key across token refreshes.
     public func coverURL(itemId: String) -> URL? {
         try? client.url("/api/items/\(itemId)/cover")
+    }
+
+    /// Builds a book's cover URL from a server base URL, or `nil` when the
+    /// server reports no cover (`!item.coverAvailable`). Carries a
+    /// deterministic `ts` freshness token from server metadata so cover
+    /// updates invalidate caches everywhere without tokens in the URL.
+    public static func coverURL(for item: LibraryItem, base: URL?) -> URL? {
+        guard let token = item.coverToken, let base else { return nil }
+        return ServerConfig.url(
+            joining: "/api/items/\(item.id)/cover",
+            query: [URLQueryItem(name: "ts", value: token)],
+            to: base
+        )
+    }
+
+    /// Builds a book's cover URL for this service's server, or `nil` when
+    /// the server reports no cover.
+    public func coverURL(for item: LibraryItem) -> URL? {
+        Self.coverURL(for: item, base: client.baseURL)
     }
 
     /// Absolute URL for a track's `contentUrl`. Needs an `Authorization`

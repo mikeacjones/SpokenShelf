@@ -209,7 +209,7 @@ struct SearchView: View {
         guard let response = try? await model.service.search(libraryId: libraryID, query: trimmed) else { return }
         guard !Task.isCancelled, trimmed == query.trimmingCharacters(in: .whitespaces) else { return }
         let known = Set(results.bookIDs)
-        let extra = (response.book ?? []).map(\.libraryItem).filter { !known.contains($0.id) && cache.book(id: $0.id) == nil }
+        let extra = (response.book ?? []).map(\.libraryItem).filter { $0.isLibraryBook && !known.contains($0.id) && cache.book(id: $0.id) == nil }
         if !extra.isEmpty {
             // Cache them too, so detail and playback work.
             cache.upsert(items: extra)

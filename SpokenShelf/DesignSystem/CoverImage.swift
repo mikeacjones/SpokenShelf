@@ -22,6 +22,18 @@ enum CoverURL {
         return comps.url
     }
 
+    /// Strips resize parameters (`width`, `format`) so all size buckets of
+    /// the same cover version share one canonical identity (e.g. for
+    /// negative-caching HTTP 404 responses). Host, path, and freshness
+    /// token (`ts`) are kept so address changes or updated covers get a
+    /// distinct key.
+    static func canonical(_ url: URL) -> URL {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        let others = (comps.queryItems ?? []).filter { $0.name != "width" && $0.name != "format" }
+        comps.queryItems = others.isEmpty ? nil : others
+        return comps.url ?? url
+    }
+
     /// The same cover at any other cached size, for offline fallback.
     static func siblings(of url: URL) -> [URL] {
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return [] }
@@ -84,7 +96,9 @@ private struct CoverContent: View {
         self.url = url
         self.title = title
         self.pixelSize = pixelSize
-        _image = State(initialValue: url.flatMap { CoverImageCache.shared.memoryHit($0) })
+        let hit = url.flatMap { CoverImageCache.shared.memoryHit($0) }
+        _image = State(initialValue: hit)
+        _showsTitleCover = State(initialValue: url == nil || (hit == nil && url.map(CoverImageCache.shared.isKnownMissing) == true))
     }
 
     var body: some View {
@@ -103,6 +117,11 @@ private struct CoverContent: View {
                 if image !== hit { image = hit }
                 return
             }
+            if CoverImageCache.shared.isKnownMissing(url) {
+                image = nil
+                showsTitleCover = true
+                return
+            }
             let patience = Task {
                 try? await Task.sleep(for: Self.patience)
                 if !Task.isCancelled, image == nil { withAnimation(.easeOut(duration: 0.2)) { showsTitleCover = true } }
@@ -111,7 +130,7 @@ private struct CoverContent: View {
             patience.cancel()
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) {
-                if let loaded { image = loaded } else { showsTitleCover = true }
+                if let loaded { image = loaded } else { image = nil; showsTitleCover = true }
             }
         }
     }

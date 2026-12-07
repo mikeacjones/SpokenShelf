@@ -90,7 +90,10 @@ struct NowPlayingWidgetView: View {
     private var cover: some View {
         Group {
             if let url = WidgetSnapshot.coverURL, let image = UIImage(contentsOfFile: url.path) {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image)
+                    .resizable()
+                    .widgetAccentedRenderingMode(.accentedDesaturated)
+                    .scaledToFill()
             } else {
                 RoundedRectangle(cornerRadius: 8).fill(.quaternary)
             }

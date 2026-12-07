@@ -31,17 +31,21 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     private let session: URLSession
     private var webSession: ASWebAuthenticationSession?
 
-    init(base: URL, headers: [String: String]) {
+    init(base: URL, headers: [String: String], session: URLSession? = nil) {
         self.base = base
         self.headers = headers
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieAcceptPolicy = .always
-        config.httpShouldSetCookies = true
-        // The ephemeral configuration's own cookie store: one made with
-        // HTTPCookieStorage() keeps nothing, and the server's session
-        // cookie would not come back with the callback.
-        config.timeoutIntervalForRequest = 20
-        self.session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        if let session {
+            self.session = session
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.httpCookieAcceptPolicy = .always
+            config.httpShouldSetCookies = true
+            // The ephemeral configuration's own cookie store: one made with
+            // HTTPCookieStorage() keeps nothing, and the server's session
+            // cookie would not come back with the callback.
+            config.timeoutIntervalForRequest = 20
+            self.session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        }
     }
 
     nonisolated static func pkcePair() -> (verifier: String, challenge: String) {
@@ -105,14 +109,23 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         return request
     }
 
+    func makeWebAuthenticationSession(
+        url: URL,
+        completionHandler: @escaping ASWebAuthenticationSession.CompletionHandler
+    ) -> ASWebAuthenticationSession {
+        let web = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme), completionHandler: completionHandler)
+        web.presentationContextProvider = self
+        web.prefersEphemeralWebBrowserSession = false
+        if !headers.isEmpty { web.additionalHeaderFields = headers }
+        return web
+    }
+
     private func authenticate(at url: URL) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            let web = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme)) { callback, error in
+            let web = makeWebAuthenticationSession(url: url) { callback, error in
                 if let callback { continuation.resume(returning: callback) }
                 else { continuation.resume(throwing: error ?? OpenIDError.cancelled) }
             }
-            web.presentationContextProvider = self
-            web.prefersEphemeralWebBrowserSession = false
             webSession = web
             web.start()
         }
@@ -153,25 +166,15 @@ enum OpenIDError: LocalizedError {
 }
 
 extension AuthStore {
-    /// Whether the server lists OpenID among its sign-in methods.
-    func serverOffersOpenID(url: String) async -> Bool {
-        guard let base = ServerConfig.normalize(url) else { return false }
-        var client = APIClient.default(config: ServerConfig(url: base.absoluteString, username: ""), token: nil)
-        client.extraHeaders = serverStore.customHeaders
-        struct Status: Decodable { let authMethods: [String]? }
-        let status: Status? = try? await client.get("/status")
-        return status?.authMethods?.contains("openid") == true
-    }
-
     /// - Parameter expecting: when signing in again to an account that
     ///   is already on this phone, the user it must be. The provider
     ///   decides who signs in; anyone else's session is not taken, and
     ///   nothing of theirs is stored.
-    func signInWithOpenID(url: String, expecting: String? = nil, browse: ((URL) async throws -> URL)? = nil) async {
+    func signInWithOpenID(url: String, expecting: String? = nil, session: URLSession? = nil, browse: ((URL) async throws -> URL)? = nil) async {
         guard let base = ServerConfig.normalize(url) else { return }
         lastError = nil
         do {
-            let user = try await OpenIDSignIn(base: base, headers: serverStore.customHeaders).run(browse: browse)
+            let user = try await OpenIDSignIn(base: base, headers: serverStore.customHeaders, session: session).run(browse: browse)
             if let expecting, user.username.caseInsensitiveCompare(expecting) != .orderedSame {
                 lastError = "That signed in as \(user.username). Sign in as \(expecting), or sign out of this account first."
                 return

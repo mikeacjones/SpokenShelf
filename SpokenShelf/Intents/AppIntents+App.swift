@@ -65,7 +65,9 @@ struct PlayBookIntent: AudioPlaybackIntent {
         guard let model = AppModel.current else { throw PlaybackIntentError.unavailable }
         await model.launchIfNeeded()
         guard let item = model.cache.book(id: book.id) else { throw PlaybackIntentError.unavailable }
-        guard model.isPlayable(item) else { throw PlaybackIntentError.notDownloaded }
+        guard model.isPlayable(item) else {
+            throw item.isUnavailable ? PlaybackIntentError.unavailable : PlaybackIntentError.notDownloaded
+        }
         model.play(item)
         return .result()
     }
@@ -110,7 +112,9 @@ extension AppModel: PlaybackIntentHandling {
         guard let item = player.loadedItem ?? homeSections().continueListening.first(where: isPlayable)
             ?? homeSections().continueListening.first
         else { throw PlaybackIntentError.nothingToResume }
-        guard isPlayable(item) else { throw PlaybackIntentError.notDownloaded }
+        guard isPlayable(item) else {
+            throw item.isUnavailable ? PlaybackIntentError.unavailable : PlaybackIntentError.notDownloaded
+        }
         if !player.isPlaying { play(item) }
     }
 
@@ -169,10 +173,18 @@ extension AppModel: PlaybackIntentHandling {
         )
         let previous = WidgetSnapshot.load()
         snapshot.save()
-        if let item, previous.itemID != item.id, let url = LibraryService.coverURL(for: item),
-           let image = CoverImageCache.shared.cached(url, maxPixel: 300), let data = image.jpegData(compressionQuality: 0.8),
-           let coverURL = WidgetSnapshot.coverURL {
-            try? data.write(to: coverURL, options: .atomic)
+        let currentCover = item.flatMap(LibraryService.coverURL(for:))
+        if previous.itemID != item?.id || WidgetReloads.lastCoverURL != currentCover,
+           let coverFile = WidgetSnapshot.coverURL {
+            if let url = currentCover,
+               let image = CoverImageCache.shared.cached(url, maxPixel: 300),
+               let data = image.jpegData(compressionQuality: 0.8) {
+                try? data.write(to: coverFile, options: .atomic)
+                WidgetReloads.lastCoverURL = url
+            } else if previous.itemID != item?.id || currentCover == nil {
+                try? FileManager.default.removeItem(at: coverFile)
+                WidgetReloads.lastCoverURL = nil
+            }
         }
         let changed = previous.itemID != snapshot.itemID || previous.isPlaying != snapshot.isPlaying
         // Since the last reload, not since the last snapshot: positions
@@ -211,6 +223,8 @@ enum WidgetReloads {
     static let interval: TimeInterval = 60
     /// For a book moved while it stands paused.
     static var pausedInterval: TimeInterval = 3
+    /// The cover URL last written to `WidgetSnapshot.coverURL`.
+    static var lastCoverURL: URL?
     /// The reload owed for the last of several moves made close together.
     static var trailing: Task<Void, Never>?
 }

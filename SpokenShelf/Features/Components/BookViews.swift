@@ -14,12 +14,19 @@ struct BookGridCell: View {
 
     var body: some View {
         let downloaded = downloads.isComplete(item.id)
+        let unavailable = item.isUnavailable && !downloaded
         let progress = cache.progress(for: item.id)
         let watch = model.watchState(of: item.id)
         VStack(alignment: .leading, spacing: Spacing.xs + 2) {
-            CoverImage(url: coverURL, title: item.title, dimmed: cache.isOffline && !downloaded)
+            CoverImage(url: coverURL, title: item.title, dimmed: (cache.isOffline && !downloaded) || unavailable)
                 .overlay(alignment: .bottomTrailing) {
                     HStack(spacing: Spacing.xs) {
+                        if unavailable {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .orange)
+                                .font(.callout)
+                        }
                         WatchBadge(state: watch, onCover: true)
                         DownloadBadge(itemID: item.id, onCover: true)
                     }
@@ -31,7 +38,7 @@ struct BookGridCell: View {
                             .padding(.horizontal, Spacing.s)
                             .padding(.bottom, Spacing.xs + 2)
                             // Clear of the badges, whatever they show.
-                            .padding(.trailing, CGFloat((downloads.record(for: item.id) != nil ? 1 : 0) + (watch != .notOnWatch ? 1 : 0)) * 22)
+                            .padding(.trailing, CGFloat((unavailable ? 1 : 0) + (downloads.record(for: item.id) != nil ? 1 : 0) + (watch != .notOnWatch ? 1 : 0)) * 22)
                     }
                 }
             Text(item.title)
@@ -39,7 +46,12 @@ struct BookGridCell: View {
                 .lineLimit(3)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-            if !item.authorName.isEmpty {
+            if unavailable {
+                Label("Unavailable", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            } else if !item.authorName.isEmpty {
                 Text(item.authorName)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -69,11 +81,12 @@ struct BookRow: View {
 
     var body: some View {
         let downloaded = downloads.isComplete(item.id)
+        let unavailable = item.isUnavailable && !downloaded
         let progress = cache.progress(for: item.id)
         let watch = model.watchState(of: item.id)
         HStack(spacing: Spacing.m) {
             CoverImage(url: LibraryService.coverURL(for: item), title: item.title, cornerRadius: 6,
-                       dimmed: cache.isOffline && !downloaded)
+                       dimmed: (cache.isOffline && !downloaded) || unavailable)
                 .frame(width: CoverSize.row, height: CoverSize.row)
             VStack(alignment: .leading, spacing: 2) {
                 // At the accessibility sizes a line holds two words or so:
@@ -86,9 +99,14 @@ struct BookRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 HStack(spacing: Spacing.xs) {
-                    WatchBadge(state: watch, onCover: false)
-                    DownloadBadge(itemID: item.id, onCover: false)
-                    Text(BookAccessibility.status(item, progress: progress, time: time))
+                    if unavailable {
+                        Label("Unavailable", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else {
+                        WatchBadge(state: watch, onCover: false)
+                        DownloadBadge(itemID: item.id, onCover: false)
+                        Text(BookAccessibility.status(item, progress: progress, time: time))
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -289,6 +307,7 @@ enum BookAccessibility {
             parts.append("\(Int(progress.effectiveProgress * 100)) percent, \(TimeFormat.spoken(time.duration(max(item.duration - progress.currentTime, 0), itemID: item.id))) left")
         }
         // "downloading, 40 percent" while it is on its way.
+        if item.isUnavailable, !downloaded { parts.append("unavailable on server") }
         if let state = DownloadBadge.spoken(download) { parts.append(state) } else if downloaded { parts.append("downloaded") }
         if let state = WatchBadge.spoken(watch) { parts.append(state) }
         return parts.joined(separator: ", ")
@@ -296,31 +315,12 @@ enum BookAccessibility {
 }
 
 extension LibraryService {
-    /// The cover URL for a book, from the signed-in server. Set once by
-    /// the app; covers need no token.
+    /// The cover URL base for the signed-in server. Set once by the app;
+    /// covers need no token.
     @MainActor static var coverBase: URL?
 
     @MainActor static func coverURL(for item: LibraryItem) -> URL? {
-        guard let base = coverBase else { return nil }
-        let url = base.appendingPathComponent("api/items/\(item.id)/cover")
-        // A cover this app replaced has a new address, so that no copy
-        // of the old one, in memory or on disk, is shown for it.
-        guard let revision = coverRevisions[item.id], var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        parts.queryItems = [URLQueryItem(name: "ts", value: String(revision))]
-        return parts.url ?? url
-    }
-
-    /// Books whose cover this app has replaced, and how many times.
-    @MainActor private(set) static var coverRevisions: [String: Int] = [:]
-    private static let coverRevisionsKey = "covers.revisions"
-
-    @MainActor static func loadCoverRevisions(from defaults: UserDefaults) {
-        coverRevisions = defaults.dictionary(forKey: coverRevisionsKey) as? [String: Int] ?? [:]
-    }
-
-    @MainActor static func coverChanged(for itemID: String, in defaults: UserDefaults) {
-        coverRevisions[itemID, default: 0] += 1
-        defaults.set(coverRevisions, forKey: coverRevisionsKey)
+        coverURL(for: item, base: coverBase)
     }
 }
 

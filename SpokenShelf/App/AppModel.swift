@@ -126,6 +126,8 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
+    /// True when the app is backgrounded or the screen is locked; injectable for tests.
+    @ObservationIgnored var isInBackground: @MainActor () -> Bool = { UIApplication.shared.applicationState != .active }
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private static let lastItemKey = "player.lastItemID"
     /// The running model, for CarPlay and App Intents, which the system
@@ -200,7 +202,6 @@ final class AppModel {
         self.bookLists.canEditCollections = environment.defaults.bool(forKey: Self.canEditCollectionsKey)
         self.canUploadCovers = environment.defaults.bool(forKey: Self.canUploadCoversKey)
         self.canEditTags = environment.defaults.bool(forKey: Self.canEditTagsKey)
-        LibraryService.loadCoverRevisions(from: environment.defaults)
 
         engine.progressStore = progressStore
         engine.downloadStore = downloads
@@ -275,12 +276,18 @@ final class AppModel {
         return false
     }
 
+    private var isOfflineUser: Bool {
+        if case .signedIn(let user) = auth.state { return user.isOfflinePlaceholder }
+        return false
+    }
+
     // MARK: Wiring
 
     private func wire() {
         let headers: @MainActor () -> [String: String] = { [weak self] in self?.auth.serverStore.customHeaders ?? [:] }
         player.extraHeaders = headers
         downloadManager.extraHeaders = headers
+        downloadManager.serverBaseURL = { [weak self] in self?.auth.serverStore.config.baseURL }
         CoverImageCache.shared.extraHeaders = { [weak self] in self?.auth.serverStore.customHeaders ?? [:] }
         if let session = environment.coverSession { CoverImageCache.shared.session = session }
 
@@ -306,8 +313,9 @@ final class AppModel {
             self?.downloads.markPlayed(id: id)
             self?.publishWidgetSnapshot()
         }
-        player.onBookFinished = { [weak self] item in self?.bookFinished(item) }
+        player.onBookFinished = { [weak self] item in await self?.bookFinished(item) }
         player.onTick = { [weak self] in self?.checkNextInSeriesDownload() }
+        player.onPlaybackError = { [weak self] message in self?.showToast(message) }
         automaticDownloads.start = { [weak self] item in self?.beginDownload(item, automatic: true) }
         sleepTimer.onExtended = { [weak self] in
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -332,6 +340,12 @@ final class AppModel {
         sleepTimer.chimeEnabled = settings.sleepChime
         sleepTimer.rewindAfterSleep = TimeInterval(settings.sleepRewind)
         sleepTimer.setDefaultMinutes(settings.sleepTimerMinutes)
+        sleepTimer.autoStart = .init(
+            enabled: settings.autoSleepTimer,
+            startMinute: settings.autoSleepStart,
+            endMinute: settings.autoSleepEnd,
+            minutes: settings.sleepTimerMinutes
+        )
         automaticDownloads.rules = .init(
             onPlay: settings.autoDownload,
             nextInSeries: settings.nextInSeriesDownload,
@@ -426,20 +440,18 @@ final class AppModel {
     }
 
     func didSignIn() async {
+        reconcileSignedInAccount()
         updateCoverBase()
         startNetworkMonitor()
         await resolveServerAddress()
         resumeDownloadsPausedBySignOut()
-        await syncNow()
+        await syncNow(resolvingAddress: false)
         // Only now, with the first sync done: never on the way to the
         // first frame.
         liveUpdates.start()
         settingsSync?.start()
-        // Both addresses a downloaded book's cover is kept under: the one
-        // the screens ask for, and the plain one a download fetches.
-        let service = service
-        CoverImageCache.shared.trimDisk(keeping: downloads.records.keys.flatMap { id in
-            [knownBook(id: id).flatMap(LibraryService.coverURL(for:)), service.coverURL(itemId: id)].compactMap { $0 }
+        CoverImageCache.shared.trimDisk(keeping: downloads.records.keys.compactMap { id in
+            knownBook(id: id).flatMap(LibraryService.coverURL(for:))
         })
     }
 
@@ -463,8 +475,12 @@ final class AppModel {
         defer { lastPathStatus = status }
         guard lastPathStatus != nil, isSignedIn else { return }
         Task {
-            await resolveServerAddress()
-            if status == .satisfied { await syncNow() } else { cache.noteConnectivity(online: false) }
+            if status == .satisfied {
+                await syncNow()
+            } else {
+                await resolveServerAddress()
+                cache.noteConnectivity(online: false)
+            }
         }
     }
 
@@ -475,6 +491,7 @@ final class AppModel {
         // opened again.
         watchStorage.refresh()
         guard isSignedIn else { return }
+        await resolveServerAddress()
         // A password the server refused in a bad moment may be accepted now.
         let wasEnded = auth.sessionEnded
         await auth.retryEndedSession()
@@ -483,7 +500,7 @@ final class AppModel {
         if wasEnded, !auth.sessionEnded { return }
         await auth.confirmUser()
         removeFinishedDownloads()
-        await syncNow()
+        await syncNow(resolvingAddress: false)
         liveUpdates.start()
     }
 
@@ -497,10 +514,15 @@ final class AppModel {
 
     /// - Parameter full: the listener asked for a refresh: every book is
     ///   read again, so changes to books already here come too.
-    func syncNow(full: Bool = false) async {
+    func syncNow(full: Bool = false, resolvingAddress: Bool = true) async {
         // With the session ended there is nothing to sync with until the
         // listener signs in again; the account works as it does offline.
         guard isSignedIn, !auth.sessionEnded else { return }
+        if resolvingAddress { await resolveServerAddress() }
+        let wasOfflineUser = isOfflineUser
+        await auth.confirmUser()
+        if wasOfflineUser, !isOfflineUser { liveUpdates.start() }
+        reconcileSignedInAccount()
         let svc = service
         await outbox.flush()
         await cache.refresh(service: svc, full: full)
@@ -527,13 +549,15 @@ final class AppModel {
     /// and cover.
     func showLoadedBookAsTheLibraryHasIt() {
         guard let id = player.loadedItem?.id, let now = cache.book(id: id) else { return }
+        let previousCover = player.coverURL
         player.loadedBookChanged(now)
+        if player.coverURL != previousCover { publishWidgetSnapshot(force: true) }
     }
 
     /// "user · server" for the signed-in account, as the list of accounts
     /// shows it; nil while signed out.
     var accountLabel: String? {
-        guard case .signedIn(let user) = auth.state, user.id != "offline" else { return nil }
+        guard case .signedIn(let user) = auth.state, !user.isOfflinePlaceholder else { return nil }
         // With the port when there is one: two servers on one host are
         // two different accounts.
         let url = auth.serverStore.config.primaryURL
@@ -544,7 +568,7 @@ final class AppModel {
     /// The server's address and the user, lowercased: what makes two
     /// saved accounts the same account. Nil while signed out.
     var accountIdentity: String? {
-        guard case .signedIn(let user) = auth.state, user.id != "offline" else { return nil }
+        guard case .signedIn(let user) = auth.state, !user.isOfflinePlaceholder else { return nil }
         let address = auth.serverStore.config.url.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")).lowercased()
         return address.isEmpty ? nil : "\(address)\n\(user.username.lowercased())"
     }
@@ -567,6 +591,9 @@ final class AppModel {
     /// The user as the server has them: bookmarks and the series hidden
     /// from Continue Series. Called by a sync and by a pushed change.
     func apply(user me: MeResponse) {
+        if !me.id.isEmpty, me.id != AuthUser.offlinePlaceholderID {
+            defaults.set(me.id, forKey: Self.lastUserIDKey)
+        }
         bookmarks.replace(with: me.bookmarks ?? [])
         // Only with nothing queued: a removal still waiting to be sent
         // is not in the server's list yet.
@@ -604,7 +631,6 @@ final class AppModel {
     /// show as they now are. Throws when the server does not take it.
     func applyMatch(_ update: MatchUpdate, to item: LibraryItem) async throws {
         try await service.applyMatch(itemID: item.id, update)
-        if update.url != nil { LibraryService.coverChanged(for: item.id, in: defaults) }
         await syncNow(full: true)
     }
 
@@ -627,39 +653,46 @@ final class AppModel {
 
     // MARK: Playback actions
 
-    /// Why a book that is not downloaded cannot be played right now.
-    var notPlayableNote: String {
-        auth.sessionEnded ? "Not downloaded. Sign in again to play it." : "Not downloaded. You can play it when you're back online."
+    /// Why a book cannot be played right now.
+    func notPlayableNote(for item: LibraryItem) -> String {
+        if item.isUnavailable {
+            return item.isInvalid == true && item.isMissing != true
+                ? "Unavailable on the server — its audio files are invalid."
+                : "Unavailable on the server — its files are missing."
+        }
+        return auth.sessionEnded
+            ? "Not downloaded. Sign in again to play it."
+            : "Not downloaded. You can play it when you're back online."
     }
 
-    /// Whether a book can be played right now: downloaded, or online.
+    /// Whether a book can be played right now: downloaded, or available online.
     func isPlayable(_ item: LibraryItem) -> Bool {
+        if downloads.isComplete(item.id) { return true }
+        if item.isUnavailable { return false }
         // With the session ended the server will not serve a stream any
         // more than it would offline.
-        downloads.isComplete(item.id) || (!cache.isOffline && !auth.sessionEnded)
+        return !cache.isOffline && !auth.sessionEnded
     }
 
     /// Starts a book (or resumes the loaded one) without opening the
     /// player.
     func play(_ item: LibraryItem, at position: Double? = nil, cause: SeekCause = .chapter) {
         guard isPlayable(item) else {
-            showToast(auth.sessionEnded ? "Not downloaded. Sign in again to play it." : "Not downloaded — available when you're back online")
+            showToast(notPlayableNote(for: item))
             return
         }
         PerfSignpost.beginResume()
         cancelUpNextCountdown()
         rememberLoaded(item)
         if player.loadedItem?.id == item.id, player.state != .idle, !isFailed {
+            guard player.state != .loading else { return }
             if let position { player.seek(to: position, cause: cause) }
             if !player.isPlaying { startPlayback() }
             return
         }
         Task {
             await player.load(item: item)
-            guard player.loadedItem?.id == item.id, player.state == .ready else {
-                if let error = player.lastError { showToast(error) }
-                return
-            }
+            guard player.loadedItem?.id == item.id, player.state == .ready else { return }
             if let position { player.seek(to: position, cause: cause) }
             startPlayback()
         }
@@ -671,15 +704,12 @@ final class AppModel {
     }
 
     private func startPlayback() {
-        sleepTimer.armIfInWindow(
-            enabled: settings.autoSleepTimer, startMinute: settings.autoSleepStart,
-            endMinute: settings.autoSleepEnd, defaultMinutes: settings.sleepTimerMinutes
-        )
         player.play()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     func togglePlayPause() {
+        guard player.state != .loading else { return }
         if player.isPlaying {
             player.pause()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -702,11 +732,13 @@ final class AppModel {
     }
 
     func signOut() {
-        pauseDownloadsForSignOut()
+        player.saveNow()
+        let preserved = recordPreservedOwnerForSignOut()
+        pauseDownloadsForSignOut(owner: preserved)
         liveUpdates.stop()
         player.teardown(signingOut: true)
         defaults.removeObject(forKey: Self.lastItemKey)
-        cache.eraseAll()
+        cache.eraseAll(preservingUnsynced: preserved != nil)
         queue.removeAll()
         history.eraseAll()
         transcriptions = [:]
@@ -726,6 +758,78 @@ final class AppModel {
         defaults.removeObject(forKey: Self.canEditTagsKey)
         canUploadCovers = false
         defaults.removeObject(forKey: Self.canUploadCoversKey)
+        bookmarks.refresh()
+        bookLists.refresh()
+    }
+
+    // MARK: Preserving unsynced data across sign-out and address changes
+
+    private struct PreservedOwner {
+        let userID: String?
+        let username: String
+
+        init(userID: String?, username: String) {
+            self.userID = userID.flatMap { $0.isEmpty ? nil : $0 }
+            self.username = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+
+        init?(dictionary: [String: Any]) {
+            self.init(userID: dictionary["userID"] as? String, username: dictionary["username"] as? String ?? "")
+            guard userID != nil || !username.isEmpty else { return nil }
+        }
+
+        var dictionary: [String: Any] {
+            var dict: [String: Any] = ["username": username]
+            if let userID { dict["userID"] = userID }
+            return dict
+        }
+
+        func matches(_ user: AuthUser) -> Bool {
+            if let userID { return userID == user.id }
+            return !username.isEmpty && username == user.username.lowercased()
+        }
+    }
+
+    @ObservationIgnored private static let lastUserIDKey = "account.lastUserID"
+    @ObservationIgnored private static let preservedOwnerKey = "account.preservedOwner"
+
+    private var preservedOwner: PreservedOwner? {
+        defaults.dictionary(forKey: Self.preservedOwnerKey).flatMap(PreservedOwner.init(dictionary:))
+    }
+
+    /// Captures who owns any unsynced listening, bookmarks, or queued operations
+    /// left behind on sign-out so they can be uploaded if the same account signs
+    /// back in (even at a new server address) and wiped if a different account
+    /// signs in.
+    private func recordPreservedOwnerForSignOut() -> PreservedOwner? {
+        guard case .signedIn(let user) = auth.state else {
+            return preservedOwner
+        }
+        let userID = !user.isOfflinePlaceholder ? user.id : defaults.string(forKey: Self.lastUserIDKey)
+        let rawUsername = !user.isOfflinePlaceholder ? user.username : auth.serverStore.config.username
+        let owner = PreservedOwner(userID: userID, username: rawUsername)
+        guard owner.userID != nil || !owner.username.isEmpty else {
+            defaults.removeObject(forKey: Self.preservedOwnerKey)
+            return nil
+        }
+        defaults.set(owner.dictionary, forKey: Self.preservedOwnerKey)
+        return owner
+    }
+
+    /// Reconciles any unsynced data preserved across sign-out against the newly
+    /// signed-in account. Same account keeps and uploads it; a different account
+    /// clears everything before any sync or outbox flush runs.
+    private func reconcileSignedInAccount() {
+        guard case .signedIn(let user) = auth.state, !user.isOfflinePlaceholder else { return }
+        defaults.set(user.id, forKey: Self.lastUserIDKey)
+        guard let preserved = preservedOwner else { return }
+        defaults.removeObject(forKey: Self.preservedOwnerKey)
+        guard !preserved.matches(user) else { return }
+        cache.eraseAll(preservingUnsynced: false)
+        queue.removeAll()
+        history.eraseAll()
+        defaults.removeObject(forKey: Self.pausedBySignOutKey)
+        bookmarks.refresh()
         bookLists.refresh()
     }
 
@@ -738,27 +842,35 @@ final class AppModel {
     /// taking files from the server after the sign-in screen was up.
     /// Which ones were stopped, and whose they were, is kept, so the
     /// same listener signing in again gets them going without asking.
-    private func pauseDownloadsForSignOut() {
+    private func pauseDownloadsForSignOut(owner: PreservedOwner?) {
         let ids = downloads.active.map(\.id)
         // Nothing of this sign-in is left with them: see `pause`.
         for id in ids { downloadManager.pause(id: id, keepingResumeData: false) }
         // Nor with those paused before: they are taken up, if ever,
         // under another sign-in.
         for record in downloads.records.values where record.status == .paused { downloadManager.forgetSignIn(id: record.id) }
-        if let identity = accountIdentity, !ids.isEmpty {
-            defaults.set(["identity": identity, "ids": ids], forKey: Self.pausedBySignOutKey)
+        if let owner, !ids.isEmpty {
+            var saved = owner.dictionary
+            saved["ids"] = ids
+            if let identity = accountIdentity { saved["identity"] = identity }
+            defaults.set(saved, forKey: Self.pausedBySignOutKey)
         } else {
             defaults.removeObject(forKey: Self.pausedBySignOutKey)
         }
     }
 
     /// Carries on the downloads the last sign-out stopped, for the
-    /// listener who was signed in then. Anyone else leaves them paused:
-    /// their addresses are the other account's.
+    /// listener who was signed in then (including after a server address
+    /// change). Anyone else leaves them paused.
     func resumeDownloadsPausedBySignOut() {
-        guard let saved = defaults.dictionary(forKey: Self.pausedBySignOutKey), accountIdentity != nil else { return }
+        reconcileSignedInAccount()
+        guard case .signedIn(let user) = auth.state, !user.isOfflinePlaceholder,
+              let saved = defaults.dictionary(forKey: Self.pausedBySignOutKey)
+        else { return }
         defaults.removeObject(forKey: Self.pausedBySignOutKey)
-        guard saved["identity"] as? String == accountIdentity, let ids = saved["ids"] as? [String] else { return }
+        let matches = PreservedOwner(dictionary: saved)?.matches(user)
+            ?? (saved["identity"] as? String == accountIdentity)
+        guard matches, let ids = saved["ids"] as? [String] else { return }
         for id in ids where downloads.record(for: id)?.status == .paused { resumeDownload(id: id) }
     }
 
@@ -828,19 +940,41 @@ final class AppModel {
 
     // MARK: Up Next
 
-    private func bookFinished(_ item: LibraryItem) {
-        cache.applyProgressEdit(itemID: item.id) {
-            $0.isFinished = true
-            $0.progress = 1
-            $0.currentTime = item.duration
-            $0.lastUpdate = PlaybackProgressStore.nowMillis()
+    private func bookFinished(_ item: LibraryItem) async {
+        // If the listener started another book (or restarted this one) while
+        // end-of-book sync was in flight, only record the finished book and
+        // never hijack active playback with Up Next.
+        let restartedSameBook = player.loadedItem?.id == item.id && (player.isPlaying || player.state == .loading)
+        let listenerMovedOn = player.loadedItem?.id != item.id || restartedSameBook
+        if !restartedSameBook {
+            cache.applyProgressEdit(itemID: item.id) {
+                $0.isFinished = true
+                $0.progress = 1
+                $0.currentTime = item.duration
+                $0.lastUpdate = PlaybackProgressStore.nowMillis()
+            }
+            removeFinishedDownloads()
         }
-        removeFinishedDownloads()
+        guard !listenerMovedOn else { return }
         // A sleep timer that ended playback means the listener is asleep.
         guard !sleepTimer.endedPlaybackRecently(within: 10) else { return }
         guard let next = nextBook(after: item) else { return }
         guard isPlayable(next) else {
-            upNextMessage = "Up next: \(next.title) isn't downloaded. It will play when you're back online."
+            upNextMessage = next.isUnavailable
+                ? "Up next: \(next.title) is unavailable on the server."
+                : "Up next: \(next.title) isn't downloaded. It will play when you're back online."
+            return
+        }
+        if isInBackground() {
+            // While backgrounded or locked, start the next book immediately
+            // under the end-of-book background task assertion so iOS doesn't
+            // suspend during a silent countdown.
+            cancelUpNextCountdown()
+            rememberLoaded(next)
+            await player.load(item: next)
+            guard player.loadedItem?.id == next.id, player.state == .ready else { return }
+            if queue.itemIDs.first == next.id { _ = queue.popFirst() }
+            startPlayback()
             return
         }
         upNextCountdown = (next, Date().addingTimeInterval(10))
@@ -933,6 +1067,11 @@ final class AppModel {
 
     /// Starts or resumes the transfer; the rules have already had their say.
     private func beginDownload(_ item: LibraryItem, automatic: Bool) {
+        guard !item.isUnavailable else {
+            if !automatic { showToast(notPlayableNote(for: item)) }
+            failTranscriptions(awaiting: item.id)
+            return
+        }
         guard !auth.sessionEnded else {
             if !automatic { showToast("Sign in again to download.") }
             failTranscriptions(awaiting: item.id)
@@ -1043,18 +1182,25 @@ final class AppModel {
 
     // MARK: Server address
 
-    @ObservationIgnored private let addressResolver = ServerAddressResolver()
+    @ObservationIgnored var addressResolver = ServerAddressResolver()
 
     /// Uses the local address when it answers as the same server, else the
     /// primary. Silent; a downloaded book keeps playing either way.
     func resolveServerAddress() async {
-        guard !isDemo, case .signedIn(let user) = auth.state, user.id != "offline" else { return }
+        guard !isDemo, case .signedIn(let user) = auth.state else { return }
         let config = auth.serverStore.config
         guard let local = config.localBaseURL else {
             auth.serverStore.setUseLocal(false)
             return updateCoverBase()
         }
-        let answers = await addressResolver.localAddressAnswers(local, token: auth.token, userID: user.id, headers: config.customHeaders)
+        let answers = await addressResolver.localAddressAnswers(
+            local,
+            token: auth.token,
+            userID: user.id,
+            username: config.username,
+            headers: config.customHeaders
+        )
+        guard isSignedIn, auth.serverStore.config.localBaseURL == local else { return }
         auth.serverStore.setUseLocal(answers)
         updateCoverBase()
         // Follows the address if it is running; does not start it early.

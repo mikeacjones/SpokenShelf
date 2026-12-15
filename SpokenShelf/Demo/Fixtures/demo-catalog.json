@@ -5,7 +5,7 @@
     { "id": "lib-demo-podcasts", "name": "Podcasts", "mediaType": "podcast", "icon": "podcast", "displayOrder": 2, "createdAt": "2025-05-01T09:05:00Z" }
   ],
   "audio": {
-    "pride": { "resource": "demo-audio-pride-and-prejudice", "ext": "m4a", "duration": 224.856, "title": "Pride and Prejudice, opening of chapters 1-3" }
+    "pride": { "resource": "demo-audio-pride-and-prejudice", "ext": "m4a", "duration": 120.0, "title": "Pride and Prejudice, opening of chapters 1-3" }
   },
   "books": [
     {

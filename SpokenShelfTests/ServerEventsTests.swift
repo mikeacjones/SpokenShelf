@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import ShelfCore
 
 /// A socket that says what the test tells it to and records what it is
@@ -309,5 +311,14 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertNil(ServerEvents.event(named: "user_item_progress_updated", payload: Data("{}".utf8)), "a payload that does not decode is dropped")
         XCTAssertEqual(ServerEvents.backoff(afterFailures: 30, jitter: 0), .seconds(300), "never more than five minutes")
         XCTAssertEqual(ServerEvents.backoff(afterFailures: 0, jitter: 0), .seconds(1))
+
+        if case .event(let name, let payload) = SocketFrame(#"42["item_updated",{"id":"b","note":"braces } ] \"escaped\""}]"#) {
+            XCTAssertEqual(name, "item_updated")
+            if case .booksChanged(let parsedIDs) = ServerEvents.event(named: name, payload: payload) {
+                XCTAssertEqual(parsedIDs, ["b"])
+            } else { XCTFail("expected .booksChanged") }
+        } else { XCTFail("nested braces/brackets in strings must slice cleanly") }
+        if case .event("ping_only", nil) = SocketFrame(#"42["ping_only"]"#) {} else { XCTFail("1-element event frame") }
+        if case .other = SocketFrame(#"42["unclosed",{"id":1"#) {} else { XCTFail("unclosed JSON frame is ignored") }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// The demo library as authored in `demo-catalog.json`, plus the values the
 /// server derives from it (ids, file names, durations, chapters). Immutable;
@@ -70,6 +71,7 @@ struct DemoCatalog: Sendable {
             tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         }
 
+        #if DEBUG
         /// A numbered copy for the large performance library: same cover
         /// and audio, its own id, no series (so series stay as they are).
         func copy(_ n: Int) -> Book {
@@ -86,13 +88,16 @@ struct DemoCatalog: Sendable {
             self.description = description; self.addedAt = addedAt; self.audio = audio; self.chapters = chapters
             self.tags = tags
         }
+        #endif
     }
 
+    #if DEBUG
     /// `-demo-large`: the library grows to 2,000 books, for the
     /// performance budget's scroll, memory and search checks.
     static var largeLibraryCount: Int? {
         ProcessInfo.processInfo.arguments.contains("-demo-large") ? 2000 : nil
     }
+    #endif
 
     struct Collection: Decodable, Sendable {
         let id: String
@@ -169,6 +174,7 @@ struct DemoCatalog: Sendable {
         libraries = file.libraries
         audio = file.audio
         var allBooks = file.books
+        #if DEBUG
         if let target = Self.largeLibraryCount, !file.books.isEmpty {
             var n = 1
             while allBooks.count < target {
@@ -176,6 +182,7 @@ struct DemoCatalog: Sendable {
                 n += 1
             }
         }
+        #endif
         books = allBooks
         collections = file.collections
         initialProgress = file.progress

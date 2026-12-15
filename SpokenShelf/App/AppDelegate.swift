@@ -1,5 +1,6 @@
 import ShelfCore
 import UIKit
+import ShelfPhoneCore
 
 /// Receives the background URLSession relaunch callback, which SwiftUI's
 /// `App` has no equivalent for.

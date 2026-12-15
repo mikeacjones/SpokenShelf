@@ -665,7 +665,7 @@ public final class DownloadManager {
     private func storeHeldProgress(of recordID: String) {
         guard writeHeldProgress(of: recordID) else { progressWindows[recordID] = nil; return }
         progressWindows[recordID] = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(500))
             if !Task.isCancelled { self?.storeHeldProgress(of: recordID) }
         }
     }
@@ -675,30 +675,47 @@ public final class DownloadManager {
     /// dropped where the bytes on record are about to be reset.
     private func stopHoldingProgress(of recordID: String, keep: Bool) {
         progressWindows.removeValue(forKey: recordID)?.cancel()
-        if keep { writeHeldProgress(of: recordID) } else { heldProgress = heldProgress.filter { $0.key.recordID != recordID } }
+        if keep {
+            writeHeldProgress(of: recordID)
+        } else {
+            for key in heldProgress.keys where key.recordID == recordID {
+                heldProgress.removeValue(forKey: key)
+            }
+        }
     }
 
     /// - Returns: whether anything was held.
     @discardableResult
     private func writeHeldProgress(of recordID: String) -> Bool {
-        let held = heldProgress.filter { $0.key.recordID == recordID }
+        var held: [(key: PartKey, report: (written: Int64, expected: Int64?))] = []
+        for (key, report) in heldProgress where key.recordID == recordID {
+            held.append((key, report))
+        }
         guard !held.isEmpty else { return false }
-        heldProgress = heldProgress.filter { $0.key.recordID != recordID }
+        for (key, _) in held { heldProgress.removeValue(forKey: key) }
         guard var record = store.record(for: recordID) else { return true }
+        let before = record
         if record.parts == nil { record.parts = record.resolvedParts }
+        var changed = false
         for (key, report) in held {
             guard let position = record.parts?.firstIndex(where: { $0.index == key.partIndex }),
                   var part = record.parts?[position]
             else { continue }
+            let oldTotal = part.totalBytes
+            let oldDownloaded = part.downloadedBytes
             if part.totalBytes == nil, let expected = report.expected, expected > 0 { part.totalBytes = expected }
             let capped = part.totalBytes.map { min(report.written, $0) } ?? report.written
             // Bytes shown only grow: a retry that starts over from zero leaves
             // the bar where it was until it catches up.
             part.downloadedBytes = max(part.downloadedBytes, max(capped, 0))
-            record.parts?[position] = part
+            if part.totalBytes != oldTotal || part.downloadedBytes != oldDownloaded {
+                record.parts?[position] = part
+                changed = true
+            }
         }
+        guard changed else { return true }
         record.recomputeBytes()
-        store.upsert(record, persist: false)
+        if record != before { store.upsert(record, persist: false) }
         return true
     }
 

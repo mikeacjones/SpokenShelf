@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfWatchCore
 
 /// The Apple Watch app.
 @main

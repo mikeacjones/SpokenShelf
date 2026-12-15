@@ -23,10 +23,10 @@ final class LiveSessionEndedUITests: XCTestCase {
         app.textFields["login.username"].tap(); app.textFields["login.username"].typeText(user)
         app.secureTextFields["login.password"].tap(); app.secureTextFields["login.password"].typeText(pass)
         app.buttons["login.submit"].tap()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 30), "signed in")
+        XCTAssertTrue(app.element("tab.library").waitForExistence(timeout: 30), "signed in")
         // After a sign-in the system may offer to save the password, in
-        // a sheet over the tab bar that swallows the tap; and a tap on a
-        // tab bar that has only just appeared does not always take.
+        // a sheet over the tabs that swallows the tap; and a tap on a
+        // tab that has only just appeared does not always take.
         let grid = app.element("library.grid")
         for _ in 0..<4 where !grid.exists {
             let notNow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"]
@@ -43,7 +43,7 @@ final class LiveSessionEndedUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["-debugEndSession"]
         app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "not the sign-in screen")
+        XCTAssertTrue(app.element("tab.library").waitForExistence(timeout: 15), "not the sign-in screen")
         XCTAssertFalse(app.textFields["login.url"].exists)
         let notice = app.element("signInAgain.notice")
         XCTAssertTrue(notice.waitForExistence(timeout: 10), "Home says what happened")
@@ -70,6 +70,6 @@ final class LiveSessionEndedUITests: XCTestCase {
         app.buttons["signInAgain.submit"].tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: notice)
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 30), .completed, "signed in again: the notice goes")
-        XCTAssertTrue(app.tabBars.firstMatch.exists)
+        XCTAssertTrue(app.element("tab.library").exists)
     }
 }

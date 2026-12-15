@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import ShelfCore
 import UIKit
+import ShelfPhoneCore
 
 /// The Apple Watch's books as the phone sees and manages them: what the
 /// watch last said it holds, what the phone has asked it to hold or let
@@ -314,24 +315,33 @@ final class WatchBridge {
     /// Shelf books whose cover has been asked for, so each is prepared
     /// once however often the shelf is rebuilt.
     private var coversRequested: Set<String> = []
+    /// Whether shelf/player/account observation loops are active (only when a
+    /// paired watch has the SpokenShelf Watch app installed).
+    private var isPublishing = false
+    private var publishingGeneration = 0
 
     init(model: AppModel, link: PhoneSideLink) {
         self.model = model
         self.link = link
         let storage = model.watchStorage
         link.onStorage = { [weak storage] report in storage?.heard(report) }
-        link.onReachabilityChange = { [weak storage, weak link] reachable in
+        link.onReachabilityChange = { [weak self, weak storage, weak link] reachable in
             storage?.reachable(reachable)
             storage?.watchApp(link?.hasWatchApp ?? false, paired: link?.isWatchPaired ?? false)
-            if reachable { link?.requestStorage() }
+            self?.syncPublishingState()
+            if reachable, link?.hasWatchApp == true { link?.requestStorage() }
         }
-        storage.ask = { [weak link, weak storage] in
+        storage.ask = { [weak self, weak link, weak storage] in
             storage?.reachable(link?.isWatchReachable ?? false)
             storage?.watchApp(link?.hasWatchApp ?? false, paired: link?.isWatchPaired ?? false)
-            link?.requestStorage()
+            self?.syncPublishingState()
+            if link?.hasWatchApp == true { link?.requestStorage() }
         }
         storage.askToRemove = { [weak link] id in link?.removeWatchDownload(id: id) }
-        storage.publish = { [weak link] requests in link?.publish(requests: requests) }
+        storage.publish = { [weak link] requests in
+            guard let link, link.hasWatchApp else { return }
+            link.publish(requests: requests)
+        }
         link.onCommand = { [weak self] command in self?.perform(command) }
         link.onDeviceLog = { line in DiagnosticsLog.shared.record("Watch: \(line)") }
         link.credentials = { [weak self] in
@@ -347,19 +357,39 @@ final class WatchBridge {
     func start() {
         link.start()
         if let storage = model?.watchStorage {
-            link.publish(requests: storage.requests)
             storage.watchApp(link.hasWatchApp, paired: link.isWatchPaired)
             DiagnosticsLog.shared.record("Watch: paired \(link.isWatchPaired), app on it \(link.hasWatchApp)")
         }
-        publishShelf()
-        publishPlayer()
-        publishAccount()
+        syncPublishingState()
     }
 
     // MARK: Publishing
 
-    private func publishShelf() {
-        guard let model else { return }
+    /// Starts or stops publishing loops based on whether the paired watch
+    /// currently has the app installed, so iPhones without a watch app do not
+    /// run observation loops or push WatchConnectivity contexts.
+    private func syncPublishingState() {
+        guard link.hasWatchApp else {
+            if isPublishing {
+                isPublishing = false
+                publishingGeneration &+= 1
+            }
+            return
+        }
+        guard !isPublishing else { return }
+        isPublishing = true
+        publishingGeneration &+= 1
+        let generation = publishingGeneration
+        if let storage = model?.watchStorage {
+            link.publish(requests: storage.requests)
+        }
+        publishShelf(generation: generation)
+        publishPlayer(generation: generation)
+        publishAccount(generation: generation)
+    }
+
+    private func publishShelf(generation: Int) {
+        guard let model, isPublishing, publishingGeneration == generation, link.hasWatchApp else { return }
         let shelf = withObservationTracking {
             WatchShelf.make(
                 sections: model.homeSections(),
@@ -371,7 +401,7 @@ final class WatchBridge {
                 speed: { Double(model.speed(for: $0)) }
             )
         } onChange: { [weak self] in
-            Task { @MainActor in self?.publishShelf() }
+            Task { @MainActor in self?.publishShelf(generation: generation) }
         }
         link.publish(shelf: shelf)
         sendCovers(for: shelf)
@@ -384,7 +414,8 @@ final class WatchBridge {
         guard let model else { return }
         for book in shelf.books where !coversRequested.contains(book.id) {
             guard let item = model.cache.book(id: book.id) ?? model.downloads.cachedItem(for: book.id), item.coverAvailable,
-                  let url = LibraryService.coverURL(for: item) else { continue }
+                  let baseURL = LibraryService.coverURL(for: item),
+                  let url = CoverURL.url(base: baseURL, width: 200, scale: 1) else { continue }
             coversRequested.insert(book.id)
             Task { [weak self] in
                 guard let image = await CoverImageCache.shared.load(url, maxPixel: 200),
@@ -398,24 +429,24 @@ final class WatchBridge {
         }
     }
 
-    private func publishPlayer() {
-        guard let model else { return }
+    private func publishPlayer(generation: Int) {
+        guard let model, isPublishing, publishingGeneration == generation, link.hasWatchApp else { return }
         let state = withObservationTracking {
             PhonePlayerState.make(player: model.player, sleepTimer: model.sleepTimer, history: model.history,
                                   scope: model.settings.scrubberScope,
                                   timeRate: model.watchTimeRate(for: model.player.loadedItem?.id), now: .now)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.publishPlayer() }
+            Task { @MainActor in self?.publishPlayer(generation: generation) }
         }
         link.publish(player: state)
     }
 
-    private func publishAccount() {
-        guard let model else { return }
+    private func publishAccount(generation: Int) {
+        guard let model, isPublishing, publishingGeneration == generation, link.hasWatchApp else { return }
         let marker = withObservationTracking {
             WatchAccount.marker(auth: model.auth, isDemo: model.isDemo)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.publishAccount() }
+            Task { @MainActor in self?.publishAccount(generation: generation) }
         }
         link.publish(account: marker)
     }
@@ -524,12 +555,14 @@ extension PhonePlayerState {
                 ? PhonePlayerState.Undo(position: offer.from, expires: offer.at.addingTimeInterval(PositionHistory.offerDuration))
                 : nil
         }
+        // Observe discrete position discontinuities rather than 2 Hz smooth ticks.
+        _ = player.positionRevision
         return PhonePlayerState(
             bookID: item.id,
             title: item.title,
             author: item.authorName,
             isPlaying: player.isPlaying,
-            position: player.currentTime,
+            position: player.untrackedCurrentTime,
             duration: player.duration > 0 ? player.duration : item.duration,
             rate: player.rate,
             asOf: now,

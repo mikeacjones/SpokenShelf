@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import ShelfCore
 
 /// The phone-watch link through its two ends, joined by an in-memory

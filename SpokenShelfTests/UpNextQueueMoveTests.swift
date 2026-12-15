@@ -1,5 +1,7 @@
 import SwiftUI
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import ShelfCore
 
 /// `UpNextQueue` reorders without SwiftUI, which ShelfCore does not import.

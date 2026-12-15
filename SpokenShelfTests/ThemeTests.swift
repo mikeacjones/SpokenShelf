@@ -1,6 +1,8 @@
 import XCTest
 import SwiftUI
 import CoreText
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -9,16 +11,21 @@ final class ThemeTests: XCTestCase {
     private var suite: String!
     private var defaults: UserDefaults!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         suite = "theme-tests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
         LibraryService.coverBase = nil
-        super.tearDown()
+        try await super.tearDown()
+    }
+
+    private func installAllOnDemandFonts() async {
+        let ok = await OnDemandFonts.shared.installAllForTesting()
+        XCTAssertTrue(ok, "every on-demand font pack should fetch, unpack and register")
     }
 
     // MARK: Catalogue
@@ -116,12 +123,24 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(AppearanceMode.dark.interfaceStyle, .dark)
     }
 
-    // MARK: Bundled fonts
+    // MARK: On-demand fonts
 
-    func test_everyBundledFontFileIsRegisteredWithTheNamesTheAppAsksFor() {
+    func test_mainBundleShipsNoTTFOrUIAppFontsAndDeduplicatesOFL() throws {
+        let ttfURLs = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? []
+        XCTAssertTrue(ttfURLs.isEmpty, "no .ttf files should be baked into SpokenShelf.app: \(ttfURLs)")
+        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "UIAppFonts"), "UIAppFonts must be removed from Info.plist")
+        XCTAssertNotNil(Bundle.main.url(forResource: "OFL-1.1", withExtension: "txt"), "shared OFL-1.1.txt should ship in SpokenShelf.app")
+        for licence in FontLicence.allCases {
+            XCTAssertNil(Bundle.main.url(forResource: licence.rawValue, withExtension: "txt"),
+                         "\(licence.rawValue).txt should not be duplicated in SpokenShelf.app")
+        }
+    }
+
+    func test_everyBundledFontFileIsRegisteredWithTheNamesTheAppAsksFor() async {
+        await installAllOnDemandFonts()
         for choice in FontChoice.allCases {
             for name in choice.faceNames {
-                XCTAssertNotNil(UIFont(name: name, size: 12), "\(name) is not registered; check UIAppFonts and the bundle")
+                XCTAssertNotNil(UIFont(name: name, size: 12), "\(name) is not registered via OnDemandFonts")
             }
         }
         let bundled = FontChoice.allCases.filter { $0.family != nil }
@@ -131,7 +150,8 @@ final class ThemeTests: XCTestCase {
 
     /// The app asks for a family and a weight; each weight must find its
     /// own file, not a synthesised bold.
-    func test_bundledFamiliesResolveEachWeightToItsOwnFace() throws {
+    func test_bundledFamiliesResolveEachWeightToItsOwnFace() async throws {
+        await installAllOnDemandFonts()
         let weights: [(UIFont.Weight, Int)] = [(.regular, 0), (.medium, 1), (.semibold, 2), (.bold, 3)]
         for choice in FontChoice.allCases {
             guard let family = choice.family else { continue }
@@ -148,7 +168,8 @@ final class ThemeTests: XCTestCase {
 
     /// Accented Latin, punctuation and the euro in every family; Greek and
     /// Cyrillic in every family that claims them.
-    func test_bundledFontsCoverAccentedGreekAndCyrillicText() throws {
+    func test_bundledFontsCoverAccentedGreekAndCyrillicText() async throws {
+        await installAllOnDemandFonts()
         for choice in FontChoice.allCases {
             guard let name = choice.faceNames.first else { continue }
             let font = try XCTUnwrap(CTFontCreateWithName(name as CFString, 15, nil) as CTFont?)
@@ -162,16 +183,18 @@ final class ThemeTests: XCTestCase {
 
     func test_fontLicencesShipInTheBundle() throws {
         for licence in FontLicence.allCases {
-            let text = try XCTUnwrap(licence.text, "\(licence.rawValue).txt is not in the bundle")
+            let text = try XCTUnwrap(licence.text, "\(licence.rawValue) licence could not be assembled from OFL-1.1.txt")
             XCTAssertTrue(text.contains("SIL Open Font License"))
             XCTAssertTrue(text.contains("Copyright"))
+            XCTAssertTrue(text.contains("PREAMBLE"))
         }
     }
 
     /// SwiftUI's `Font.custom` is given the regular face's PostScript name;
     /// with a family name it silently draws the system font. Resolve what
-    /// it would draw and check it is the bundled face, at each weight.
-    func test_theNameGivenToSwiftUIResolvesToTheBundledFaces() throws {
+    /// it would draw and check it is the installed face, at each weight.
+    func test_theNameGivenToSwiftUIResolvesToTheBundledFaces() async throws {
+        await installAllOnDemandFonts()
         for choice in FontChoice.allCases {
             guard let regular = choice.faceNames.first else { continue }
             let base = try XCTUnwrap(UIFont(name: regular, size: 15))
@@ -181,15 +204,44 @@ final class ThemeTests: XCTestCase {
         }
     }
 
-    func test_choosingABundledFontPersistsAndPublishesItsFamily() {
+    func test_choosingABundledFontPersistsAndPublishesItsFamily() async throws {
+        await installAllOnDemandFonts()
+        let familyDir = OnDemandFonts.shared.familyDirectory(for: .iosevkaTerm)
+        let excluded = try familyDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        XCTAssertEqual(excluded, true, "unpacked fonts stay out of backups")
+
         let s = SettingsStore(defaults: defaults)
         XCTAssertNil(AppFontState.shared.face)
         s.fontChoice = .iosevkaTerm
         XCTAssertEqual(AppFontState.shared.face, "Iosevka-Term")
         XCTAssertEqual(SettingsStore(defaults: defaults).fontChoice, .iosevkaTerm)
-        XCTAssertEqual(AppFontState.shared.face, "Iosevka-Term", "published at launch, before the first frame")
+        XCTAssertEqual(AppFontState.shared.face, "Iosevka-Term", "published synchronously at launch when cached")
         s.fontChoice = .serif
-        XCTAssertNil(AppFontState.shared.face, "a system design is not a bundled family")
+        XCTAssertNil(AppFontState.shared.face, "a system design is not a custom family")
+    }
+
+    func test_uncachedOnDemandFontFallsBackToSystemUntilDownloadCompletes() async throws {
+        OnDemandFonts.shared.removeCachedForTesting(.atkinson)
+        let s = SettingsStore(defaults: defaults)
+        s.fontChoice = .atkinson
+        XCTAssertEqual(s.fontChoice, .atkinson, "selection updates immediately")
+        XCTAssertNil(AppFontState.shared.face, "falls back to system font while downloading")
+
+        let deadline = Date().addingTimeInterval(10)
+        while AppFontState.shared.face != "AtkinsonHyperlegibleNext-Regular", Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(AppFontState.shared.face, "AtkinsonHyperlegibleNext-Regular")
+        XCTAssertEqual(OnDemandFonts.shared.status(for: .atkinson), .installed)
+
+        s.fontChoice = .standard
+        XCTAssertNil(AppFontState.shared.face)
+    }
+
+    func test_fontPackRejectsCorruptData() {
+        XCTAssertThrowsError(try FontPack.unpack(Data("not-lzma".utf8)))
+        let badMagic = (try? (Data("NOPE\u{01}\u{00}".utf8) as NSData).compressed(using: .lzma) as Data) ?? Data()
+        XCTAssertThrowsError(try FontPack.unpack(badMagic))
     }
 
     // MARK: Home layout

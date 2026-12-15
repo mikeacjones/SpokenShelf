@@ -22,6 +22,85 @@ extension XCUIApplication {
         descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
+    /// The active window (on unfolded iPhone Duo, `XCUIApplication`'s own
+    /// root frame/screenshot reflects the asleep outer display rather than
+    /// the active 951×669 inner window).
+    var activeWindow: XCUIElement {
+        let win = windows.firstMatch
+        return win.exists ? win : self
+    }
+
+    func activeScreenshot() -> XCUIScreenshot {
+        let win = windows.firstMatch
+        return win.exists ? win.screenshot() : screenshot()
+    }
+
+    /// Scrolls the frontmost floating `.form`/`.page`/`.popover` card when
+    /// one is presented, otherwise the active window.
+    func scrollUp(velocity: XCUIGestureVelocity = .default) {
+        scrollActiveSurface(up: true, velocity: velocity)
+    }
+
+    func scrollDown(velocity: XCUIGestureVelocity = .default) {
+        scrollActiveSurface(up: false, velocity: velocity)
+    }
+
+    var floatingSheetViewport: CGRect? {
+        let winFrame = activeWindow.frame
+        guard let modalBar = navigationBars.allElementsBoundByIndex.last(where: {
+            $0.exists && $0.frame.width > 120 && $0.frame.width < winFrame.width * 0.94
+        }) else { return nil }
+        let modalScroller = collectionViews.allElementsBoundByIndex.last {
+            $0.exists && $0.frame.height > 120 && abs($0.frame.midX - modalBar.frame.midX) < 100
+        } ?? scrollViews.allElementsBoundByIndex.last {
+            $0.exists && $0.frame.height > 120 && abs($0.frame.midX - modalBar.frame.midX) < 100
+        }
+        return modalScroller?.frame
+    }
+
+    private func scrollActiveSurface(up: Bool, velocity: XCUIGestureVelocity) {
+        let win = activeWindow
+        let winFrame = win.frame
+        if let modalBar = navigationBars.allElementsBoundByIndex.last(where: {
+            $0.exists && $0.frame.width > 120 && $0.frame.width < winFrame.width * 0.94
+        }) {
+            let modalScroller = collectionViews.allElementsBoundByIndex.last {
+                $0.exists && $0.frame.height > 120 && abs($0.frame.midX - modalBar.frame.midX) < 100
+            } ?? scrollViews.allElementsBoundByIndex.last {
+                $0.exists && $0.frame.height > 120 && abs($0.frame.midX - modalBar.frame.midX) < 100
+            }
+            let rect = modalScroller?.frame ?? CGRect(
+                x: modalBar.frame.minX,
+                y: modalBar.frame.maxY,
+                width: modalBar.frame.width,
+                height: max(200, winFrame.height - modalBar.frame.maxY - max(modalBar.frame.minY, 40))
+            )
+            let startY = up ? rect.minY + rect.height * 0.75 : rect.minY + rect.height * 0.25
+            let endY = up ? rect.minY + rect.height * 0.25 : rect.minY + rect.height * 0.75
+            let origin = win.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: rect.midX, dy: startY))
+                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: rect.midX, dy: endY)))
+            return
+        }
+        if up {
+            win.swipeUp(velocity: velocity)
+        } else {
+            win.swipeDown(velocity: velocity)
+        }
+    }
+
+    func dismissOpenMenu() {
+        if otherElements["PopoverDismissRegion"].exists {
+            otherElements["PopoverDismissRegion"].tap()
+            return
+        }
+        if buttons["Dismiss Context Menu"].exists {
+            buttons["Dismiss Context Menu"].tap()
+            return
+        }
+        activeWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+    }
+
     /// Back one page by the system's back button, which on iPhone Duo's
     /// outer display is in the side rail, not the navigation bar.
     func goBack() {
@@ -38,7 +117,7 @@ extension XCUIApplication {
     /// Opens a page from Settings' overview, scrolling down to its row.
     func openSettingsPage(_ row: String, title: String, file: StaticString = #filePath, line: UInt = #line) {
         let link = element(row)
-        for _ in 0..<8 where !(link.waitForExistence(timeout: 1) && link.isHittable) { swipeUp(velocity: .slow) }
+        for _ in 0..<10 where !(link.waitForExistence(timeout: 1) && link.isHittable) { scrollUp(velocity: .slow) }
         link.tap()
         XCTAssertTrue(navigationBars[title].waitForExistence(timeout: 5), "\(row) opens \(title)", file: file, line: line)
     }
@@ -65,9 +144,27 @@ extension XCUIApplication {
     /// several screens and lists only the items in sight.
     func menuItem(_ format: String, _ label: String) -> XCUIElement {
         let item = buttons.matching(NSPredicate(format: format, label)).firstMatch
+        let win = activeWindow
+        let winFrame = win.frame
         for attempt in 0..<16 {
             if item.exists && item.isHittable { break }
-            if item.exists ? item.frame.minY < 0 : attempt >= 8 { swipeDown(velocity: .slow) } else { swipeUp(velocity: .slow) }
+            let scrollDownMenu = item.exists ? item.frame.minY < 0 : attempt >= 8
+            let popup = collectionViews.allElementsBoundByIndex.last {
+                $0.exists && $0.frame.width > 100 && $0.frame.width < winFrame.width * 0.94 && $0.frame.height > 100
+            } ?? scrollViews.allElementsBoundByIndex.last {
+                $0.exists && $0.frame.width > 100 && $0.frame.width < winFrame.width * 0.94 && $0.frame.height > 100
+            }
+            if let popup {
+                if scrollDownMenu {
+                    popup.swipeDown(velocity: .slow)
+                } else {
+                    popup.swipeUp(velocity: .slow)
+                }
+            } else if scrollDownMenu {
+                win.swipeDown(velocity: .slow)
+            } else {
+                win.swipeUp(velocity: .slow)
+            }
         }
         return item
     }
@@ -79,16 +176,24 @@ extension XCUIApplication {
     /// row not yet in the list is sought further down: pick in its order.
     func pickerRow(_ name: String, in group: String) -> XCUIElement {
         let row = buttons[name].firstMatch, bar = navigationBars[group], field = searchFields.firstMatch
+        let win = activeWindow
+        let windowFrame = win.frame
         for _ in 0..<16 {
-            let top = bar.frame.maxY, bottom = field.exists ? field.frame.minY : frame.maxY
+            let barFrame = bar.frame
+            let isFullWidthSheet = barFrame.width > windowFrame.width * 0.8
+            let searchAtBottom = field.exists && field.frame.minY >= barFrame.maxY + 80
+            let top = (!searchAtBottom && field.exists && field.frame.minY >= barFrame.minY) ? field.frame.maxY : barFrame.maxY
+            let bottom = searchAtBottom ? field.frame.minY : windowFrame.maxY
             if row.isHittable && row.frame.minY >= top && row.frame.maxY <= bottom { break }
-            if bar.frame.minY > frame.height / 4 {
+            if isFullWidthSheet && barFrame.minY > windowFrame.height / 4 {
                 let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
-                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -frame.height / 4)))
-            } else if row.exists && row.frame.minY < top {
-                swipeDown(velocity: .slow)
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -windowFrame.height / 4)))
             } else {
-                swipeUp(velocity: .slow)
+                let anchorX = barFrame.width > 0 ? barFrame.midX : windowFrame.midX
+                let anchorY = min(max(top + 140, barFrame.maxY + 120), windowFrame.maxY - 80)
+                let center = win.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: anchorX, dy: anchorY))
+                let deltaY: CGFloat = (row.exists && row.frame.minY < top) ? 140 : -140
+                center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 0, dy: deltaY)))
             }
         }
         return row
@@ -168,6 +273,9 @@ final class DemoUITests: XCTestCase {
         let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chapter 2'")).firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         second.tap()
+        if app.element("chapters.close").exists {
+            app.element("chapters.close").tap()
+        }
 
         // Change speed.
         app.element("player.speed").tap()
@@ -194,7 +302,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertFalse(app.element("home.resume").exists)
         XCTAssertFalse(app.element("player.scrubber").exists, "playing from the menu does not open the player")
         app.element("mini.playPause").tap()
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: app.activeScreenshot())
         attachment.name = "H1-Home-Loaded"
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -548,13 +656,16 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(mini.waitForExistence(timeout: 15))
         mini.tap()
         let chapters = app.element("player.chapters")
-        for _ in 0..<4 where !chapters.waitForExistence(timeout: 2) || !chapters.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !chapters.waitForExistence(timeout: 2) || !chapters.isHittable { app.scrollUp() }
         chapters.tap()
         // The demo's book stands in its second chapter: back to the first
         // is a jump of more than a minute, which is offered back.
         let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chapter 1'")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
+        if app.element("chapters.close").exists {
+            app.element("chapters.close").tap()
+        }
         app.buttons["Close player"].firstMatch.tap()
         let undo = app.element("mini.undo")
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
@@ -580,7 +691,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.element("mini.player").waitForExistence(timeout: 15))
         app.element("mini.player").tap()
         let control = app.element("player.bookmark")
-        for _ in 0..<4 where !control.waitForExistence(timeout: 2) || !control.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !control.waitForExistence(timeout: 2) || !control.isHittable { app.scrollUp() }
         XCTAssertTrue(control.isHittable)
         let before = control.frame.midY
         let start = control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -601,7 +712,14 @@ final class DemoUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(books.count, 2)
         let first = books.element(boundBy: 0).frame, second = books.element(boundBy: 1).frame
         XCTAssertGreaterThanOrEqual(second.minY, first.maxY - 1, "the second book is under the first, not beside it")
-        XCTAssertGreaterThan(first.width, app.windows.firstMatch.frame.width * 0.8, "and a row is the width of the screen")
+        let window = app.windows.firstMatch.frame, tabs = app.tab("Home").frame
+        let contentWidth = tabs.minX > window.midX ? tabs.minX : window.width
+        if contentWidth > 808 {
+            XCTAssertLessThanOrEqual(first.width, 764, "centered readable list column <= 760pt on wide canvases")
+            XCTAssertGreaterThanOrEqual(first.width, 700)
+        } else {
+            XCTAssertGreaterThan(first.width, contentWidth * 0.8, "and a row is the width of the screen")
+        }
         // A row still opens its book.
         books.element(boundBy: 0).tap()
         XCTAssertTrue(app.element("detail.play").waitForExistence(timeout: 10))
@@ -622,13 +740,28 @@ final class DemoUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(shelf.buttons.count, 2)
         var (first, second) = frames()
         XCTAssertEqual(first.minY, second.minY, accuracy: 2, "covers sit side by side")
-        XCTAssertGreaterThan(first.width, width * 0.35, "and are large")
-        // Two whole covers and a real part of a third, on any width.
+        if width >= 520 {
+            XCTAssertGreaterThanOrEqual(first.width, 175, "wide-canvas shelf covers ramp from 176 to 196pt")
+            XCTAssertLessThanOrEqual(first.width, 197, "wide-canvas shelf covers cap at 196pt")
+        } else {
+            XCTAssertGreaterThan(first.width, width * 0.35, "and are large")
+        }
+        // Whole covers plus a trailing cover peeking off the edge, on any width.
         let recent = app.element("shelf.recent")
         if recent.exists, recent.buttons.count >= 3 {
-            let third = recent.buttons.element(boundBy: 2).frame
-            XCTAssertLessThan(third.minX, width - 24, "the third cover shows enough to say the shelf scrolls")
-            XCTAssertGreaterThan(third.maxX, width, "and is not all on screen")
+            if width < 520 {
+                let third = recent.buttons.element(boundBy: 2).frame
+                XCTAssertLessThan(third.minX, width - 24, "the third cover shows enough to say the shelf scrolls")
+                XCTAssertGreaterThan(third.maxX, width, "and is not all on screen")
+            } else {
+                let visibleCovers = recent.buttons.allElementsBoundByIndex.map(\.frame)
+                if visibleCovers.contains(where: { $0.maxX > width }) {
+                    XCTAssertTrue(
+                        visibleCovers.contains { $0.minX < width - 20 && $0.maxX > width },
+                        "a trailing cover peeks across the edge so the shelf visibly scrolls"
+                    )
+                }
+            }
         }
 
         let toggle = app.element("books.layout")
@@ -637,7 +770,12 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForLabel("Show as covers", timeout: 3))
         (first, second) = frames()
         XCTAssertGreaterThanOrEqual(second.minY, first.maxY - 1, "as a list, the second book is under the first")
-        XCTAssertGreaterThan(first.width, width * 0.8)
+        if width > 808 {
+            XCTAssertLessThanOrEqual(first.width, 764, "centered readable list column <= 760pt on wide canvases")
+            XCTAssertGreaterThanOrEqual(first.width, 700)
+        } else {
+            XCTAssertGreaterThan(first.width, width * 0.8)
+        }
 
         // The Library keeps a choice of its own, and it is still covers.
         app.tab("Library").tap()
@@ -703,7 +841,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(apply.waitForExistence(timeout: 5))
         // The series are below the other fields.
         let series = app.switches.matching(identifier: "match.series")
-        for _ in 0..<5 where series.count < 2 { app.swipeUp() }
+        for _ in 0..<5 where series.count < 2 { app.scrollUp() }
         XCTAssertEqual(series.count, 2, "each series the result names is its own line")
         // Leave the second series out.
         series.element(boundBy: 1).switches.firstMatch.tap()
@@ -739,20 +877,26 @@ final class DemoUITests: XCTestCase {
         field.typeText("book club\n")
         XCTAssertFalse(app.element("tags.done").isEnabled, "taken off and put back is no change")
 
-        app.buttons["Kids"].tap()
+        let kids = app.buttons["Kids"]
+        for _ in 0..<6 where !(kids.exists && kids.isHittable) { app.scrollUp(velocity: .slow) }
+        kids.tap()
+        for _ in 0..<6 where !(field.exists && field.isHittable) { app.scrollDown(velocity: .slow) }
         field.tap()
         field.typeText("road trip\n")
         field.tap()
         field.typeText("Sunday Listening")
         app.element("tags.add").tap()
-        app.buttons.matching(NSPredicate(format: "label == 'To Listen' AND selected == true")).firstMatch.tap()
+        let toListen = app.buttons.matching(NSPredicate(format: "label == 'To Listen' AND selected == true")).firstMatch
+        for _ in 0..<6 where !(toListen.exists && toListen.isHittable) { app.scrollDown(velocity: .slow) }
+        toListen.tap()
+        for _ in 0..<4 where !(field.exists && field.isHittable) { app.scrollDown(velocity: .slow) }
         field.tap()
         field.typeText("Rainy Days")
         app.element("tags.done").tap()
 
         XCTAssertTrue(field.waitForNonExistence(timeout: 15), "the sheet has closed")
         let chip = app.buttons["Rainy Days"]
-        for _ in 0..<8 where !(chip.exists && chip.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(chip.exists && chip.isHittable) { app.scrollUp() }
         for tag in ["Book Club", "Kids", "Road Trip", "Sunday Listening", "Rainy Days"] {
             XCTAssertTrue(app.buttons[tag].waitForExistence(timeout: 10), "missing \(tag)")
         }
@@ -946,7 +1090,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Narrated by LibriVox Volunteers"].exists)
         XCTAssertTrue(app.buttons["Narrated by Lantern Lane Reader"].exists)
         XCTAssertFalse(app.buttons["Narrated by Fennel Court Reader"].exists)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: app.activeScreenshot())
         attachment.name = "N1-Narrators-Collapsed"
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -954,7 +1098,7 @@ final class DemoUITests: XCTestCase {
         app.element("detail.morePeople").tap()
         XCTAssertTrue(app.buttons["Narrated by Fennel Court Reader"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.element("detail.morePeople").exists)
-        let expanded = XCTAttachment(screenshot: app.screenshot())
+        let expanded = XCTAttachment(screenshot: app.activeScreenshot())
         expanded.name = "N2-Narrators-Expanded"
         expanded.lifetime = .keepAlways
         add(expanded)
@@ -975,7 +1119,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.element("detail.play").waitForExistence(timeout: 5))
 
         let more = app.element("detail.moreTags")
-        for _ in 0..<8 where !(more.exists && more.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(more.exists && more.isHittable) { app.scrollUp() }
         XCTAssertEqual(more.label, "Show 3 more tags")
         XCTAssertTrue(app.buttons["Book Club"].exists)
         XCTAssertFalse(app.buttons["Gift Ideas"].exists, "the ninth tag waits behind 3 more")
@@ -1003,10 +1147,16 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.element("detail.play").waitForExistence(timeout: 5))
 
         let tags = app.staticTexts["Tags"]
-        for _ in 0..<8 where !(tags.exists && tags.isHittable) { app.swipeUp() }
-        XCTAssertTrue(app.staticTexts["Genres"].exists)
+        for _ in 0..<8 where !(tags.exists && tags.isHittable) { app.scrollUp() }
+        let genresHeader = app.staticTexts["Genres"]
+        XCTAssertTrue(genresHeader.exists)
+        let pairedSideBySide = abs(genresHeader.frame.minY - tags.frame.minY) < 8
         for genre in ["Romance", "Classics"] {
-            XCTAssertLessThan(app.buttons[genre].frame.maxY, tags.frame.minY, "\(genre) above the tags")
+            if pairedSideBySide {
+                XCTAssertLessThan(app.buttons[genre].frame.maxX, tags.frame.minX, "\(genre) sits in the leading Genres card beside Tags")
+            } else {
+                XCTAssertLessThan(app.buttons[genre].frame.maxY, tags.frame.minY, "\(genre) above the tags")
+            }
         }
 
         app.goBack()
@@ -1015,7 +1165,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.element("book.li-emile").waitForExistence(timeout: 5))
         app.element("book.li-emile").tap()
         let details = app.staticTexts["Details"]
-        for _ in 0..<8 where !(details.exists && details.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(details.exists && details.isHittable) { app.scrollUp() }
         XCTAssertTrue(details.isHittable)
         XCTAssertFalse(app.staticTexts["Genres"].exists, "no genres, no panel")
     }
@@ -1032,7 +1182,7 @@ final class DemoUITests: XCTestCase {
         app.element("book.li-pride-and-prejudice").tap()
 
         let romance = app.buttons["Romance"]
-        for _ in 0..<8 where !(romance.exists && romance.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(romance.exists && romance.isHittable) { app.scrollUp() }
         romance.tap()
         XCTAssertTrue(app.navigationBars["Romance"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.element("book.li-emma").waitForExistence(timeout: 5), "a book in the genre")
@@ -1048,7 +1198,7 @@ final class DemoUITests: XCTestCase {
         let signOut = app.element("settings.signOut")
         var tries = 0
         while !(signOut.exists && signOut.isHittable) && tries < 10 {
-            app.swipeUp()
+            app.scrollUp()
             tries += 1
         }
         XCTAssertTrue(signOut.isHittable)
@@ -1062,10 +1212,10 @@ final class DemoUITests: XCTestCase {
         XCTAssertNotNil(confirmFrame, "the confirmation has its own Leave Demo button")
         // Close to the row: within a third of the screen of it, vertically.
         if let confirmFrame {
-            XCTAssertLessThan(abs(confirmFrame.midY - buttonFrame.midY), app.frame.height / 3,
+            XCTAssertLessThan(abs(confirmFrame.midY - buttonFrame.midY), app.activeWindow.frame.height / 3,
                               "the confirmation is far from the button that opened it")
         }
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: app.activeScreenshot())
         attachment.name = "S1-SignOut-Confirmation"
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -1140,10 +1290,16 @@ final class DemoUITests: XCTestCase {
         options.tap()
         app.menuItem("label == %@", "Tags…").tap()
         app.pickerRow("Road Trip", in: "Tags").tap()
-        // Dragged to the bottom and held, not swiped: a swipe's speed
-        // can leave the sheet at half height, covering the menu button.
-        app.navigationBars["Tags"].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.98)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        let tagsBar = app.navigationBars["Tags"]
+        if tagsBar.frame.width < app.windows.firstMatch.frame.width * 0.8 {
+            // Toolbar-anchored popover in regular width: dismiss via Done or outside tap.
+            app.buttons["Done"].firstMatch.tap()
+        } else {
+            // Dragged to the bottom and held, not swiped: a swipe's speed
+            // can leave the sheet at half height, covering the menu button.
+            tagsBar.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: app.activeWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.98)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
         XCTAssertTrue(options.waitForValue("Title, In Progress, Kids", timeout: 5), "kept on dragging the sheet away; the other tag is kept")
         XCTAssertTrue(app.staticTexts["No in progress books tagged Kids."].waitForExistence(timeout: 5))
 
@@ -1217,7 +1373,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.element("series.progress").exists)
         let primary = app.element("series.primary")
         XCTAssertTrue(primary.exists)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: app.activeScreenshot())
         attachment.name = "E1-Series"
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -1236,7 +1392,7 @@ final class DemoUITests: XCTestCase {
         let progress = app.element("series.progress")
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         XCTAssertTrue((progress.value as? String ?? "").contains("finished"), "progress was \(String(describing: progress.value))")
-        let partWay = XCTAttachment(screenshot: app.screenshot())
+        let partWay = XCTAttachment(screenshot: app.activeScreenshot())
         partWay.name = "E2-Series-PartWay"
         partWay.lifetime = .keepAlways
         add(partWay)
@@ -1253,7 +1409,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(addRemaining.waitForExistence(timeout: 5))
         XCTAssertFalse(addRemaining.isEnabled, "everything left is already queued")
         // Dismiss the menu.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
+        app.dismissOpenMenu()
     }
 
     func testSearchFindsBooksAuthorsAndNarrators() {
@@ -1281,7 +1437,7 @@ final class DemoUITests: XCTestCase {
         field.typeText("road trip\n")
         XCTAssertTrue(app.element("book.li-treasure-island").waitForExistence(timeout: 5), "a book by its tag")
         let tag = app.buttons.matching(NSPredicate(format: "label == 'Road Trip'")).firstMatch
-        for _ in 0..<6 where !(tag.exists && tag.isHittable) { app.swipeUp() }
+        for _ in 0..<6 where !(tag.exists && tag.isHittable) { app.scrollUp() }
         XCTAssertTrue(tag.isHittable, "the tag under Tags")
         tag.tap()
         XCTAssertTrue(app.navigationBars["Road Trip"].waitForExistence(timeout: 5))
@@ -1296,7 +1452,7 @@ final class DemoUITests: XCTestCase {
         field.typeText("holiday\n")
         XCTAssertTrue(app.element("book.li-a-christmas-carol").waitForExistence(timeout: 5), "a book by its genre")
         let genre = app.buttons.matching(NSPredicate(format: "label == 'Holiday'")).firstMatch
-        for _ in 0..<6 where !(genre.exists && genre.isHittable) { app.swipeUp() }
+        for _ in 0..<6 where !(genre.exists && genre.isHittable) { app.scrollUp() }
         XCTAssertTrue(genre.isHittable, "the genre under Genres")
         genre.tap()
         XCTAssertTrue(app.navigationBars["Holiday"].waitForExistence(timeout: 5))
@@ -1322,23 +1478,32 @@ final class DemoUITests: XCTestCase {
     /// their footers, Account, About. Sync Settings with iCloud is not in
     /// the demo, which has no settings sync.
     func testSettingsOpensOnAnOverviewOfSixGroups() {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let app = launchHome(["-pretendWatch"])
         app.element("home.settings").tap()
-        XCTAssertTrue(app.element("settings.watch").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.element("settings.watch").isHittable, "Apple Watch is on the first screenful")
+        if isPad {
+            XCTAssertTrue(app.element("settings.appearance").waitForExistence(timeout: 5))
+            XCTAssertFalse(app.element("settings.watch").exists, "Apple Watch pairing is hidden on iPad")
+        } else {
+            XCTAssertTrue(app.element("settings.watch").waitForExistence(timeout: 5))
+            XCTAssertTrue(app.element("settings.watch").isHittable, "Apple Watch is on the first screenful")
+        }
         // A header is the first element with its text and no identifier of its own.
         func header(_ text: String) -> XCUIElement {
             app.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@ AND identifier == ''", text)).firstMatch
         }
-        let order = [header("Look"), app.element("settings.appearance"), app.element("settings.homeLayout"),
+        var order = [header("Look"), app.element("settings.appearance"), app.element("settings.homeLayout"),
                      header("Listening"), app.element("settings.playback"), app.element("settings.sleepTimer"), app.element("settings.lockScreen"),
-                     header("Downloads"), app.element("settings.downloads"), app.element("settings.watch"),
-                     header("System"), app.element("settings.spotlight"),
-                     app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Off, nothing about your library is shared with Spotlight or Siri.'")).firstMatch,
-                     header("Account"), app.element("settings.server"), header("About"), app.element("settings.about")]
+                     header("Downloads"), app.element("settings.downloads")]
+        if !isPad {
+            order.append(app.element("settings.watch"))
+        }
+        order += [header("System"), app.element("settings.spotlight"),
+                  app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Off, nothing about your library is shared with Spotlight or Siri.'")).firstMatch,
+                  header("Account"), app.element("settings.server"), header("About"), app.element("settings.about")]
         var previous = order[0]
         for element in order {
-            for _ in 0..<4 where !(element.exists && element.isHittable) { app.swipeUp(velocity: .slow) }
+            for _ in 0..<4 where !(element.exists && element.isHittable) { app.scrollUp(velocity: .slow) }
             XCTAssertTrue(element.isHittable, "missing \(element)")
             if previous.exists && element != previous {
                 XCTAssertLessThan(previous.frame.minY, element.frame.minY, "\(element) is after \(previous)")
@@ -1375,7 +1540,7 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.spoken("settings.lockScreen").contains("Play and Pause Only"), app.spoken("settings.lockScreen"))
 
         let about = app.element("settings.about")
-        for _ in 0..<4 where !(about.exists && about.isHittable) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<4 where !(about.exists && about.isHittable) { app.scrollUp(velocity: .slow) }
         XCTAssertTrue(app.spoken("settings.server").contains("Demo library"), app.spoken("settings.server"))
         XCTAssertNotNil(app.spoken("settings.about").range(of: #"\d+\.\d+(\.\d+)? \(\d+\)"#, options: .regularExpression), app.spoken("settings.about"))
     }

@@ -19,8 +19,18 @@ final class ScreenshotTests: XCTestCase {
         let url: String, user: String, password: String
     }
 
+    private var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
     override func setUp() async throws {
         continueAfterFailure = false
+    }
+
+    override func tearDown() async throws {
+        if isPad {
+            XCUIDevice.shared.orientation = .portrait
+        }
     }
 
     private func server() throws -> Server {
@@ -39,10 +49,55 @@ final class ScreenshotTests: XCTestCase {
     private func capture(_ app: XCUIApplication, _ name: String) {
         // Let covers load and animations settle.
         Thread.sleep(forTimeInterval: 2.5)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment: XCTAttachment
+        if isPad {
+            // On iPadOS landscape, app.screenshot() crops the unrotated portrait
+            // framebuffer and pads the right edge with black. XCUIScreen.main
+            // captures the full framebuffer with an EXIF orientation; bake it
+            // into upright 2752 x 2064 pixels.
+            let shot = XCUIScreen.main.screenshot()
+            let raw = shot.image
+            if raw.imageOrientation != .up {
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = raw.scale
+                let upright = UIGraphicsImageRenderer(size: raw.size, format: format).image { _ in
+                    raw.draw(in: CGRect(origin: .zero, size: raw.size))
+                }
+                attachment = XCTAttachment(image: upright)
+            } else if raw.size.width < raw.size.height {
+                let targetSize = CGSize(width: raw.size.height, height: raw.size.width)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = raw.scale
+                let upright = UIGraphicsImageRenderer(size: targetSize, format: format).image { ctx in
+                    ctx.cgContext.translateBy(x: targetSize.width / 2, y: targetSize.height / 2)
+                    ctx.cgContext.rotate(by: -.pi / 2)
+                    raw.draw(in: CGRect(x: -raw.size.width / 2, y: -raw.size.height / 2, width: raw.size.width, height: raw.size.height))
+                }
+                attachment = XCTAttachment(image: upright)
+            } else {
+                attachment = XCTAttachment(screenshot: shot)
+            }
+        } else {
+            attachment = XCTAttachment(screenshot: app.screenshot())
+        }
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    private func waitForLandscape(in app: XCUIApplication, timeout: TimeInterval = 10) {
+        guard isPad else { return }
+        let window = app.windows.firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if window.exists {
+                let frame = window.frame
+                if frame.width > frame.height, abs(frame.origin.x) < 1, abs(frame.origin.y) < 1 {
+                    return
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
     }
 
     /// Launches the app. The simulator is in the light appearance (the
@@ -53,6 +108,7 @@ final class ScreenshotTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = extra
         app.launch()
+        waitForLandscape(in: app)
         return app
     }
 
@@ -134,10 +190,11 @@ final class ScreenshotTests: XCTestCase {
 
     private func tile(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         let tile = app.element(id)
-        var tries = 0
-        while !(tile.exists && tile.isHittable) && tries < 8 {
-            app.swipeUp(velocity: .slow)
-            tries += 1
+        for _ in 0..<8 where !(tile.exists && tile.isHittable) {
+            app.scrollUp(velocity: .slow)
+        }
+        for _ in 0..<8 where !(tile.exists && tile.isHittable) {
+            app.scrollDown(velocity: .slow)
         }
         XCTAssertTrue(tile.exists, "missing \(id)")
         return tile
@@ -204,6 +261,9 @@ final class ScreenshotTests: XCTestCase {
 
     func testStoreScreenshots() throws {
         let server = try server()
+        if isPad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
 
         // MARK: Light
 
@@ -250,10 +310,28 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.element("library.grid").waitForExistence(timeout: 10))
         capture(app, "04-Library-light")
 
-        // Two genres ticked in the half-height sheet, the Library narrowed
-        // above it. Both are the list's first rows, so on the shortest
-        // screen neither needs a scroll that would raise the sheet. The
-        // grid is then scrolled so the sheet's edge cuts no titles.
+        // iPad only: editorial two-column Book Detail for Treasure Island.
+        if isPad {
+            open("Home", until: "shelf.continue", in: app)
+            let treasureIsland = app.element("shelf.continue").buttons
+                .matching(NSPredicate(format: "label CONTAINS 'Treasure Island'")).firstMatch
+            XCTAssertTrue(treasureIsland.waitForExistence(timeout: 10), "Treasure Island on Home's Continue shelf")
+            treasureIsland.tap()
+            XCTAssertTrue(app.element("detail.play").waitForExistence(timeout: 10), "Treasure Island book detail")
+            XCTAssertTrue(app.staticTexts["Chapters"].waitForExistence(timeout: 10), "Treasure Island chapters loaded")
+            capture(app, "05-Book-light")
+            app.goBack()
+            XCTAssertTrue(app.element("shelf.continue").waitForExistence(timeout: 10))
+            open("Library", until: "library.scope", in: app)
+            app.buttons["Books"].firstMatch.tap()
+            XCTAssertTrue(app.element("library.grid").waitForExistence(timeout: 10))
+        }
+
+        // Two genres ticked in the half-height sheet (or toolbar popover on
+        // iPad), the Library narrowed behind it. Both are the list's first
+        // rows, so on the shortest screen neither needs a scroll that would
+        // raise the sheet. On phones the grid is scrolled so the sheet's edge
+        // cuts no titles; skip that when Genres presents as a narrow popover.
         openGenres(app)
         for genre in ["Adventure", "Children"] {
             let row = app.buttons[genre].firstMatch
@@ -262,17 +340,23 @@ final class ScreenshotTests: XCTestCase {
             // Past the row's pressed highlight.
             Thread.sleep(forTimeInterval: 1)
         }
-        let barTop = app.navigationBars["Genres"].frame.minY
-        app.buttons["Done"].firstMatch.tap()
-        alignCovers(in: app, to: barTop)
-        openGenres(app)
-        capture(app, "05-Genres-light")
+        let genresBar = app.navigationBars["Genres"]
+        let isPopover = genresBar.frame.width < app.activeWindow.frame.width * 0.8
+        if !isPopover {
+            let barTop = genresBar.frame.minY
+            app.buttons["Done"].firstMatch.tap()
+            alignCovers(in: app, to: barTop)
+            openGenres(app)
+        }
+        capture(app, isPad ? "06-Genres-light" : "05-Genres-light")
         // Untick both: the options are saved and synced, and would narrow
         // the Library in a later run.
         app.buttons["All Genres"].firstMatch.tap()
         app.buttons["Done"].firstMatch.tap()
         // Back to the top, to restore the full tab bar for later shots.
-        for _ in 0..<3 { app.element("library.grid").swipeDown(velocity: .fast) }
+        if !isPopover {
+            for _ in 0..<3 { app.element("library.grid").swipeDown(velocity: .fast) }
+        }
 
         // A playlist, with its books.
         app.buttons["Lists"].firstMatch.tap()
@@ -281,7 +365,7 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(playlist.waitForExistence(timeout: 10), "the playlist the server script made")
         playlist.tap()
         XCTAssertTrue(app.element("list.play").waitForExistence(timeout: 10))
-        capture(app, "07-Playlist-light")
+        capture(app, isPad ? "08-Playlist-light" : "07-Playlist-light")
 
         // Start again rather than back out, as below: on iPhone Duo some
         // of these screens have no back button to find.
@@ -291,7 +375,7 @@ final class ScreenshotTests: XCTestCase {
         open("Library", until: "library.scope", in: app)
         app.element("library.bookmarksButton").tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "bookmark.row").firstMatch.waitForExistence(timeout: 10), "bookmarks from the server")
-        capture(app, "08-Bookmarks-light")
+        capture(app, isPad ? "09-Bookmarks-light" : "08-Bookmarks-light")
         app.terminate()
 
         // MARK: Dark
@@ -303,7 +387,7 @@ final class ScreenshotTests: XCTestCase {
         // Forced dark, so that only the dark themes are listed.
         app.element("appearance.mode").buttons["Dark"].tap()
         tile(app, "theme.dark.tokyoNight").tap()
-        capture(app, "09-Appearance-dark")
+        capture(app, isPad ? "10-Appearance-dark" : "09-Appearance-dark")
         // Back to the system's own dark look for the two that follow.
         tile(app, "theme.dark.system").tap()
         app.terminate()
@@ -317,11 +401,12 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.element("library.series").waitForExistence(timeout: 10))
         app.staticTexts["Sherlock Holmes"].firstMatch.tap()
         XCTAssertTrue(app.element("series.primary").waitForExistence(timeout: 10))
-        capture(app, "06-Series-dark")
+        capture(app, isPad ? "07-Series-dark" : "06-Series-dark")
         app.terminate()
 
         // The book last listened to, playing: the cover is at its full
-        // size only while it plays.
+        // size only while it plays. On iPad, open the trailing Chapters
+        // inspector beside the two-column player.
         app = launch()
         home(app)
         app.playFromHome()
@@ -329,7 +414,15 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.element("mini.playPause").waitForLabel("Pause", timeout: 30), "the book is playing")
         app.element("mini.player").tap()
         XCTAssertTrue(app.element("player.scrubber").waitForExistence(timeout: 10))
+        if isPad {
+            app.element("player.chapters").tap()
+            XCTAssertTrue(app.element("chapters.close").waitForExistence(timeout: 10), "Chapters inspector opened")
+        }
         capture(app, "02-Player-dark")
+        if isPad, app.element("chapters.close").exists {
+            app.element("chapters.close").tap()
+            _ = app.element("chapters.close").waitForNonExistence(timeout: 5)
+        }
         app.element("player.dismiss").tap()
         XCTAssertTrue(app.element("mini.playPause").waitForExistence(timeout: 10))
         app.element("mini.playPause").tap()

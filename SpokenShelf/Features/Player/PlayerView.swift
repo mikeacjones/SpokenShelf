@@ -1,95 +1,365 @@
 import ShelfCore
 import SwiftUI
 import AVKit
+import ShelfPhoneCore
 
 /// The player. Only the scrubber and the time labels read `currentTime`,
 /// so the rest of the screen doesn't re-render twice a second.
 struct PlayerView: View {
+    @Environment(AppModel.self) private var model
     @Environment(PlayerEngine.self) private var player
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var sheet: PlayerSheet?
+    @State private var ownedPresentation = PlayerPresentation()
+    private let injectedPresentation: PlayerPresentation?
+
+    init(presentation: PlayerPresentation? = nil) {
+        self.injectedPresentation = presentation
+    }
+
+    private var presentation: PlayerPresentation { injectedPresentation ?? ownedPresentation }
 
     var body: some View {
-        GeometryReader { geo in
-            let wide = sizeClass == .regular || geo.size.width / max(geo.size.height, 1) > 0.8
-            VStack(spacing: 0) {
-                PlayerTopBar(sheet: $sheet, dismiss: { dismiss() })
-                if wide {
-                    HStack(alignment: .center, spacing: Spacing.xxl) {
-                        PlayerCover()
-                            .frame(maxWidth: min(geo.size.width * 0.42, geo.size.height * 0.8))
-                        controls
-                            .frame(maxWidth: 520)
-                    }
-                    .padding(.horizontal, Spacing.xl)
-                    .frame(maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        VStack(spacing: Spacing.xl) {
-                            // Sized to leave room for the controls on short
-                            // or near-square screens (iPhone Duo folded).
-                            PlayerCover()
-                                .frame(maxWidth: min(geo.size.width - 2 * Spacing.xl, CoverSize.player, max(geo.size.height - 520, 140)))
-                                .padding(.top, Spacing.m)
-                            controls
+        let presentation = self.presentation
+        let isRegular = sizeClass == .regular
+        NavigationStack {
+            GeometryReader { geo in
+                let layout = PlayerLayout(isRegular: isRegular, pane: geo.size)
+                let windowHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+                VStack(spacing: 0) {
+                    PlayerTopBar(
+                        horizontalPadding: isRegular ? Spacing.xl : Spacing.m,
+                        onHistory: { presentation.toggle(.history) },
+                        dismiss: { dismiss() }
+                    )
+                    GeometryReader { stageGeo in
+                        ScrollView {
+                            Group {
+                                if layout.isTwoColumn {
+                                    twoColumnStage(
+                                        in: stageGeo,
+                                        layout: layout,
+                                        presentation: presentation,
+                                        windowHeight: windowHeight
+                                    )
+                                } else {
+                                    singleColumnStage(
+                                        isRegular: isRegular,
+                                        layout: layout,
+                                        presentation: presentation,
+                                        windowHeight: windowHeight
+                                    )
+                                }
+                            }
+                            .frame(
+                                maxWidth: .infinity,
+                                minHeight: isRegular ? stageGeo.size.height : nil
+                            )
                         }
-                        .padding(.horizontal, Spacing.xl)
-                        .padding(.bottom, Spacing.xl)
+                        .scrollBounceBehavior(.basedOnSize)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
                 }
+            }
+            .themedOpaqueBackground()
+            .overlay(alignment: .bottom) {
+                UpNextBanner()
+                    .frame(maxWidth: 560)
+            }
+            // The shell's toast is underneath this cover, so the player shows
+            // its own, below the top bar: over it, the toast would sit on the
+            // lock it is telling the user to hold.
+            .overlay(alignment: .top) {
+                ToastView()
+                    .frame(maxWidth: 520)
+                    .padding(.top, 60)
+            }
+            // Scoped strictly to the main pane inside NavigationStack so
+            // iPadOS keeps the trailing inspector's own inline title bar.
+            .toolbarVisibility(.hidden, for: .navigationBar)
+        }
+        .inspector(
+            isPresented: Binding(
+                get: { presentation.isInspectorPresented },
+                set: { presentation.isInspectorPresented = $0 }
+            )
+        ) {
+            InspectorPanel(
+                panel: presentation.shownPanel,
+                keepsOpenOnSelect: isRegular,
+                onClose: { presentation.panel = nil }
+            )
+            .inspectorColumnWidth(min: 320, ideal: 360, max: 420)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .themed()
+        }
+        .onChange(of: model.isPlayerLocked) { _, locked in
+            if locked { presentation.closeAll() }
+        }
+        .onChange(of: sizeClass) { _, next in
+            if next == .compact, presentation.panel != nil, presentation.popover != nil {
+                presentation.popover = nil
             }
         }
-        .themedOpaqueBackground()
-        .overlay(alignment: .bottom) { UpNextBanner() }
-        // The shell's toast is underneath this cover, so the player shows
-        // its own, below the top bar: over it, the toast would sit on the
-        // lock it is telling the user to hold.
-        .overlay(alignment: .top) { ToastView().padding(.top, 60) }
-        .sheet(item: $sheet) { which in
-            Group {
-                switch which {
-                case .speed: SpeedSheet().presentationDetents([.medium, .large])
-                case .sleep: SleepTimerSheet().presentationDetents([.medium, .large])
-                case .chapters: ChaptersSheet()
-                case .bookmarks:
-                    // At half height a sheet is glass, and this one sits over
-                    // the cover: a thicker material keeps a list of notes
-                    // readable whatever the cover's colours.
-                    BookmarksSheet()
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationBackground(.thickMaterial)
-                case .history: PositionHistorySheet()
-                }
+        .background {
+            PlayerKeyResponderBridge(presentation: presentation) {
+                AppCommandController.handlePlayerEscape(presentation: presentation) { dismiss() }
             }
-            .themed()
+            .frame(width: 1, height: 1)
+            .accessibilityHidden(true)
         }
     }
 
-    private var controls: some View {
+    @ViewBuilder
+    private func twoColumnStage(
+        in stageGeo: GeometryProxy,
+        layout: PlayerLayout,
+        presentation: PlayerPresentation,
+        windowHeight: CGFloat
+    ) -> some View {
+        if let crease = Self.detectCrease(in: stageGeo, coverSide: layout.coverSide) {
+            HStack(alignment: .center, spacing: 0) {
+                PlayerCover()
+                    .frame(width: crease.coverSide, height: crease.coverSide)
+                    .frame(width: crease.leadingPageWidth, alignment: .center)
+                Color.clear
+                    .frame(width: crease.creaseWidth)
+                controls(leadingAlignedTitles: true, presentation: presentation, windowHeight: windowHeight)
+                    .frame(width: crease.controlsWidth)
+                    .frame(width: crease.trailingPageWidth, alignment: .center)
+            }
+            .padding(.horizontal, Spacing.xl)
+            .padding(.vertical, Spacing.l)
+        } else {
+            HStack(alignment: .center, spacing: layout.gutter) {
+                PlayerCover()
+                    .frame(width: layout.coverSide, height: layout.coverSide)
+                controls(leadingAlignedTitles: true, presentation: presentation, windowHeight: windowHeight)
+                    .frame(width: layout.controlsWidth)
+            }
+            .frame(maxWidth: PlayerLayout.maxStageWidth)
+            .padding(.horizontal, Spacing.xl)
+            .padding(.vertical, Spacing.l)
+        }
+    }
+
+    private func singleColumnStage(
+        isRegular: Bool,
+        layout: PlayerLayout,
+        presentation: PlayerPresentation,
+        windowHeight: CGFloat
+    ) -> some View {
         VStack(spacing: Spacing.xl) {
-            PlayerTitles()
+            // Sized to leave room for the controls on short
+            // or near-square screens (iPhone Duo folded).
+            PlayerCover()
+                .frame(width: layout.coverSide, height: layout.coverSide)
+                .padding(.top, isRegular ? 0 : Spacing.m)
+            controls(leadingAlignedTitles: false, presentation: presentation, windowHeight: windowHeight)
+                .frame(maxWidth: 520)
+        }
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, isRegular ? Spacing.l : 0)
+        .padding(.bottom, isRegular ? 0 : Spacing.xl)
+    }
+
+    private func controls(
+        leadingAlignedTitles: Bool,
+        presentation: PlayerPresentation,
+        windowHeight: CGFloat
+    ) -> some View {
+        VStack(spacing: Spacing.xl) {
+            PlayerTitles(leadingAligned: leadingAlignedTitles)
             PlaybackErrorBanner()
             VStack(spacing: Spacing.s) {
                 UndoChip()
                 PlayerScrubber()
             }
             TransportRow()
-            ActionRow(sheet: $sheet)
+            ActionRow(presentation: presentation, windowHeight: windowHeight)
         }
         .disabled(player.loadedItem == nil)
     }
+
+    private static func detectCrease(in geo: GeometryProxy, coverSide: CGFloat) -> PlayerCreaseLayout? {
+        guard #available(iOS 27.1, *) else { return nil }
+        for region in geo.reservedRegions(kind: .division) where region.isActive {
+            if let crease = PlayerCreaseLayout(
+                division: region.frame,
+                leadingMargin: region.margins.leading,
+                trailingMargin: region.margins.trailing,
+                stage: geo.size,
+                coverSide: coverSide
+            ) {
+                return crease
+            }
+        }
+        return nil
+    }
 }
 
-enum PlayerSheet: String, Identifiable {
-    case speed, sleep, chapters, bookmarks, history
-    var id: String { rawValue }
+private struct PlayerKeyResponderBridge: View {
+    let presentation: PlayerPresentation
+    let onEscape: () -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(PlayerEngine.self) private var player
+
+    var body: some View {
+        PlayerKeyResponderHost(
+            focusRevision: (presentation.panel?.hashValue ?? 0)
+                &+ (presentation.popover?.hashValue ?? 0)
+                &+ (model.isPlayerLocked ? 100 : 0)
+                &+ (player.loadedItem != nil ? 200 : 0),
+            canHandleArrows: !model.isPlayerLocked && player.loadedItem != nil,
+            onEscape: onEscape,
+            onArrow: { forward in
+                AppCommandController(model: model).handlePlayerArrow(forward: forward)
+            }
+        )
+    }
+}
+
+/// First-responder `UIViewController` inside `PlayerView` that intercepts
+/// unmodified `Esc` (two-step inspector/popover → player dismissal) and, while
+/// unlocked with a loaded book, unmodified `←` / `→` skip keys without
+/// hijacking `UIFocusSystem` / Full Keyboard Access navigation, yielding
+/// whenever a `UITextInput` control holds first responder.
+struct PlayerKeyResponderHost: UIViewControllerRepresentable {
+    let focusRevision: Int
+    let canHandleArrows: Bool
+    let onEscape: () -> Void
+    let onArrow: (Bool) -> Bool
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.canHandleArrows = canHandleArrows
+        controller.onEscape = onEscape
+        controller.onArrow = onArrow
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.canHandleArrows = canHandleArrows
+        controller.onEscape = onEscape
+        controller.onArrow = onArrow
+        controller.claimFirstResponderIfIdle()
+    }
+
+    final class Controller: UIViewController {
+        var canHandleArrows = false
+        var onEscape: () -> Void = {}
+        var onArrow: (Bool) -> Bool = { _ in false }
+        nonisolated(unsafe) private var focusObserver: NSObjectProtocol?
+
+        override var canBecomeFirstResponder: Bool {
+            !KeyboardInputMonitor.isTextInputActive()
+        }
+
+        override func loadView() {
+            let passthrough = PassthroughView()
+            passthrough.backgroundColor = .clear
+            passthrough.isAccessibilityElement = false
+            passthrough.onWindowMove = { [weak self] in
+                self?.claimFirstResponderIfIdle()
+            }
+            view = passthrough
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            claimFirstResponderIfIdle()
+            if focusObserver == nil {
+                focusObserver = NotificationCenter.default.addObserver(
+                    forName: UIFocusSystem.didUpdateNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.claimFirstResponderIfIdle()
+                    }
+                }
+            }
+        }
+
+        deinit {
+            if let focusObserver {
+                NotificationCenter.default.removeObserver(focusObserver)
+            }
+        }
+
+        func claimFirstResponderIfIdle() {
+            if view.window != nil, !isFirstResponder, presentedViewController == nil, !KeyboardInputMonitor.isTextInputActive() {
+                _ = becomeFirstResponder()
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
+                      self.view.window != nil,
+                      !self.isFirstResponder,
+                      self.presentedViewController == nil,
+                      !KeyboardInputMonitor.isTextInputActive() else { return }
+                _ = self.becomeFirstResponder()
+            }
+        }
+
+        override var keyCommands: [UIKeyCommand]? {
+            guard !KeyboardInputMonitor.isTextInputActive() else { return [] }
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeCommand))
+            escape.wantsPriorityOverSystemBehavior = true
+            guard canHandleArrows else { return [escape] }
+            let left = UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [], action: #selector(handleLeftCommand))
+            left.wantsPriorityOverSystemBehavior = false
+            let right = UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [], action: #selector(handleRightCommand))
+            right.wantsPriorityOverSystemBehavior = false
+            return [escape, left, right]
+        }
+
+        @objc private func handleEscapeCommand() { onEscape() }
+        @objc private func handleLeftCommand() {
+            guard canHandleArrows else { return }
+            _ = onArrow(false)
+        }
+        @objc private func handleRightCommand() {
+            guard canHandleArrows else { return }
+            _ = onArrow(true)
+        }
+    }
+
+    final class PassthroughView: UIView {
+        var onWindowMove: (() -> Void)?
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { onWindowMove?() }
+        }
+    }
+}
+
+private struct InspectorPanel: View {
+    let panel: PlayerPanel
+    let keepsOpenOnSelect: Bool
+    let onClose: () -> Void
+
+    var body: some View {
+        switch panel {
+        case .chapters:
+            ChaptersSheet(keepsOpenOnSelect: keepsOpenOnSelect, onClose: onClose)
+        case .bookmarks:
+            // At half height in compact width a sheet is glass, and this one
+            // sits over the cover: a thicker material keeps a list of notes
+            // readable whatever the cover's colours.
+            BookmarksSheet(keepsOpenOnSelect: keepsOpenOnSelect, onClose: onClose)
+                .presentationBackground(.thickMaterial)
+        case .history:
+            PositionHistorySheet(keepsOpenOnSelect: keepsOpenOnSelect, onClose: onClose)
+        }
+    }
 }
 
 private struct PlayerTopBar: View {
-    @Binding var sheet: PlayerSheet?
+    let horizontalPadding: CGFloat
+    let onHistory: () -> Void
     let dismiss: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(PlayerEngine.self) private var player
@@ -99,6 +369,8 @@ private struct PlayerTopBar: View {
             Button(action: dismiss) {
                 Image(systemName: "chevron.down").font(.title3.weight(.semibold)).hitTarget()
             }
+            .contentShape(.hoverEffect, Circle())
+            .hoverEffect(.highlight)
             .accessibilityLabel("Close player")
             .accessibilityIdentifier("player.dismiss")
             Spacer()
@@ -107,7 +379,7 @@ private struct PlayerTopBar: View {
                 .frame(width: 44, height: 44)
                 .accessibilityLabel("Audio output")
             Menu {
-                Button("Position History", systemImage: "clock.arrow.circlepath") { sheet = .history }
+                Button("Position History", systemImage: "clock.arrow.circlepath", action: onHistory)
                 if let item = player.loadedItem {
                     PlayedMenuItems(item: item)
                     Button("Go to Book", systemImage: "book") { model.goToBook(item.id) }
@@ -115,12 +387,14 @@ private struct PlayerTopBar: View {
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3).hitTarget()
             }
+            .contentShape(.hoverEffect, Circle())
+            .hoverEffect(.highlight, isEnabled: !model.isPlayerLocked)
             .accessibilityLabel("More")
             .accessibilityIdentifier("player.more")
             .disabled(model.isPlayerLocked)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, horizontalPadding)
         .padding(.top, Spacing.s)
     }
 }
@@ -151,6 +425,9 @@ private struct LockButton: View {
         .background {
             if model.isPlayerLocked { Capsule().fill(.tint.opacity(0.15)) }
         }
+        // Circle when unlocked (44×44), Capsule when locked ("Hold to unlock").
+        .contentShape(.hoverEffect, Capsule())
+        .hoverEffect(.highlight)
         // One gesture, so the tap and the hold cannot both fire or starve
         // each other: a hold wins, anything shorter is a tap.
         .gesture(
@@ -208,31 +485,33 @@ private struct PlayerCover: View {
 }
 
 private struct PlayerTitles: View {
+    let leadingAligned: Bool
     @Environment(PlayerEngine.self) private var player
 
     var body: some View {
-        VStack(spacing: Spacing.xs) {
+        VStack(alignment: leadingAligned ? .leading : .center, spacing: Spacing.xs) {
             Text(player.loadedItem?.title ?? "")
-                .font(.title3.weight(.bold))
-                .multilineTextAlignment(.center)
+                .font((leadingAligned ? Font.title2 : Font.title3).weight(.bold))
+                .multilineTextAlignment(leadingAligned ? .leading : .center)
                 .lineLimit(3)
-            ChapterTitle()
+            ChapterTitle(leadingAligned: leadingAligned)
         }
         .themedText()
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: leadingAligned ? .leading : .center)
         .accessibilityElement(children: .combine)
     }
 }
 
 /// Reads `currentTime` via the chapter, so it is its own leaf.
 private struct ChapterTitle: View {
+    let leadingAligned: Bool
     @Environment(PlayerEngine.self) private var player
 
     var body: some View {
         Text(player.currentChapter?.title ?? player.loadedItem?.authorName ?? "")
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
+            .multilineTextAlignment(leadingAligned ? .leading : .center)
             .lineLimit(2)
     }
 }
@@ -313,31 +592,47 @@ private struct TransportRow: View {
 
     var body: some View {
         HStack(spacing: Spacing.xxl) {
-            Button {
-                player.skipBackward()
-            } label: {
-                Image(systemName: Self.symbol("gobackward", Int(player.skipBackInterval)))
-                    .font(.system(size: 34, weight: .medium))
-                    .frame(width: 64, height: 64)
-            }
-            .accessibilityLabel("Skip back \(Int(player.skipBackInterval)) seconds")
-            .accessibilityIdentifier("player.skipBack")
-            .disabled(model.isPlayerLocked || player.state == .loading)
+            let skipEnabled = !model.isPlayerLocked && player.state != .loading
+            skipButton(
+                label: "Skip back",
+                symbolBase: "gobackward",
+                seconds: Int(player.skipBackInterval),
+                identifier: "player.skipBack",
+                enabled: skipEnabled
+            ) { player.skipBackward() }
 
             PlayPauseButton(size: .large)
 
-            Button {
-                player.skipForward()
-            } label: {
-                Image(systemName: Self.symbol("goforward", Int(player.skipForwardInterval)))
-                    .font(.system(size: 34, weight: .medium))
-                    .frame(width: 64, height: 64)
-            }
-            .accessibilityLabel("Skip forward \(Int(player.skipForwardInterval)) seconds")
-            .accessibilityIdentifier("player.skipForward")
-            .disabled(model.isPlayerLocked || player.state == .loading)
+            skipButton(
+                label: "Skip forward",
+                symbolBase: "goforward",
+                seconds: Int(player.skipForwardInterval),
+                identifier: "player.skipForward",
+                enabled: skipEnabled
+            ) { player.skipForward() }
         }
         .buttonStyle(.plain)
+    }
+
+    private func skipButton(
+        label: String,
+        symbolBase: String,
+        seconds: Int,
+        identifier: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: Self.symbol(symbolBase, seconds))
+                .font(.system(size: 34, weight: .medium))
+                .frame(width: 64, height: 64)
+                .contentShape(.interaction, Rectangle())
+                .contentShape(.hoverEffect, Circle())
+                .hoverEffect(.highlight, isEnabled: enabled)
+        }
+        .accessibilityLabel("\(label) \(seconds) seconds")
+        .accessibilityIdentifier(identifier)
+        .disabled(!enabled)
     }
 
     /// The numbered symbol when SF Symbols has one for the interval.
@@ -349,26 +644,73 @@ private struct TransportRow: View {
 /// Speed, sleep timer, chapters, bookmark. Stacks two by two at the
 /// largest text sizes.
 private struct ActionRow: View {
-    @Binding var sheet: PlayerSheet?
+    @Bindable var presentation: PlayerPresentation
+    let windowHeight: CGFloat
     @Environment(AppModel.self) private var model
     @Environment(PlayerEngine.self) private var player
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private func isOpen(_ target: PlayerPopover) -> Binding<Bool> {
+        Binding(
+            get: { presentation.popover == target },
+            set: { if !$0, presentation.popover == target { presentation.popover = nil } }
+        )
+    }
+
+    @ViewBuilder
+    private func popoverContent<Content: View>(_ size: CGSize?, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(width: size?.width, height: size?.height)
+            .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .themed()
+    }
+
     var body: some View {
+        let isRegular = sizeClass == .regular
         let columns = typeSize.isAccessibilitySize ? 2 : 4
+
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Spacing.s), count: columns), spacing: Spacing.m) {
-            ActionButton(title: TimeFormat.speed(player.rate), systemImage: "gauge.with.dots.needle.50percent", identifier: "player.speed") {
-                sheet = .speed
+            ActionButton(
+                title: TimeFormat.speed(player.rate),
+                systemImage: "gauge.with.dots.needle.50percent",
+                identifier: "player.speed",
+                isActive: presentation.popover == .speed
+            ) {
+                presentation.toggle(.speed)
             }
             .accessibilityLabel("Speed")
             .accessibilityValue(TimeFormat.speed(player.rate))
+            .popover(isPresented: isOpen(.speed)) {
+                popoverContent(PlayerPopover.speed.size(isRegular: isRegular, windowHeight: windowHeight)) {
+                    SpeedSheet()
+                }
+            }
 
-            SleepButton { sheet = .sleep }
+            SleepButton(isPopoverOpen: presentation.popover == .sleep) {
+                presentation.toggle(.sleep)
+            }
+            .popover(isPresented: isOpen(.sleep)) {
+                popoverContent(PlayerPopover.sleep.size(isRegular: isRegular, windowHeight: windowHeight)) {
+                    SleepTimerSheet()
+                }
+            }
 
-            ActionButton(title: "Chapters", systemImage: "list.bullet", identifier: "player.chapters") { sheet = .chapters }
-                .disabled(player.chapters.isEmpty)
+            ActionButton(
+                title: "Chapters",
+                systemImage: "list.bullet",
+                identifier: "player.chapters",
+                isActive: presentation.panel == .chapters
+            ) {
+                presentation.toggle(.chapters)
+            }
+            .disabled(player.chapters.isEmpty)
 
-            BookmarksButton { sheet = .bookmarks }
+            BookmarksButton(isActive: presentation.panel == .bookmarks) {
+                presentation.toggle(.bookmarks)
+            }
         }
         .disabled(model.isPlayerLocked)
     }
@@ -387,6 +729,7 @@ private struct ActionRow: View {
 /// do: the hold fires while the finger is still down, a tap is a tap, and
 /// a finger that moves hands the touch to the scroll view.
 private struct BookmarksButton: View {
+    let isActive: Bool
     let show: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.isEnabled) private var isEnabled
@@ -394,10 +737,10 @@ private struct BookmarksButton: View {
 
     var body: some View {
         VStack(spacing: Spacing.xs) {
-            Image(systemName: "bookmark").font(.title3)
+            Image(systemName: isActive ? "bookmark.fill" : "bookmark").font(.title3)
             Text("Bookmarks").font(.caption.monospacedDigit()).multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity, minHeight: 56)
+        .playerActionPill(isActive: isActive)
         // Dimmed while pressed, as the plain buttons beside it are.
         .opacity(isPressed ? 0.5 : (isEnabled ? 1 : 0.4))
         .overlay {
@@ -420,16 +763,23 @@ private struct BookmarksButton: View {
 
 /// A clear view that tells a tap from a hold with UIKit's recognisers.
 /// The hold fires once, half a second in, while the finger is down.
-private struct TapOrHold: UIViewRepresentable {
+struct TapOrHold: UIViewRepresentable {
     let isEnabled: Bool
     let onTap: () -> Void
     let onHold: () -> Void
     let onPressing: (Bool) -> Void
 
+    static func hoverStyle(isEnabled: Bool) -> UIHoverStyle {
+        let style = UIHoverStyle(effect: .highlight, shape: .rect(cornerRadius: 12))
+        style.isEnabled = isEnabled
+        return style
+    }
+
     func makeUIView(context: Context) -> Catcher {
         let view = Catcher()
         view.backgroundColor = .clear
         view.isAccessibilityElement = false
+        view.hoverStyle = Self.hoverStyle(isEnabled: isEnabled)
         let tap = UITapGestureRecognizer(target: view, action: #selector(Catcher.tapped))
         let hold = UILongPressGestureRecognizer(target: view, action: #selector(Catcher.held(_:)))
         hold.minimumPressDuration = 0.5
@@ -440,6 +790,7 @@ private struct TapOrHold: UIViewRepresentable {
 
     func updateUIView(_ view: Catcher, context: Context) {
         view.isUserInteractionEnabled = isEnabled
+        view.hoverStyle = Self.hoverStyle(isEnabled: isEnabled)
         view.onTap = onTap
         view.onHold = onHold
         view.onPressing = onPressing
@@ -471,15 +822,22 @@ private struct TapOrHold: UIViewRepresentable {
 }
 
 private struct SleepButton: View {
+    let isPopoverOpen: Bool
     let action: () -> Void
     @Environment(SleepTimer.self) private var timer
 
     var body: some View {
         let _ = timer.tickCount
         let label = timer.remaining.map { TimeFormat.clock($0) } ?? "Sleep"
-        ActionButton(title: label, systemImage: timer.isActive ? "moon.zzz.fill" : "moon.zzz", identifier: "player.sleep", action: action)
-            .accessibilityLabel("Sleep timer")
-            .accessibilityValue(timer.remaining.map { "\(TimeFormat.spoken($0)) left" } ?? "Off")
+        ActionButton(
+            title: label,
+            systemImage: timer.isActive ? "moon.zzz.fill" : "moon.zzz",
+            identifier: "player.sleep",
+            isActive: isPopoverOpen || timer.isActive,
+            action: action
+        )
+        .accessibilityLabel("Sleep timer")
+        .accessibilityValue(timer.remaining.map { "\(TimeFormat.spoken($0)) left" } ?? "Off")
     }
 }
 
@@ -487,7 +845,9 @@ private struct ActionButton: View {
     let title: String
     let systemImage: String
     let identifier: String
+    let isActive: Bool
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
@@ -495,11 +855,27 @@ private struct ActionButton: View {
                 Image(systemName: systemImage).font(.title3)
                 Text(title).font(.caption.monospacedDigit()).multilineTextAlignment(.center)
             }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .contentShape(Rectangle())
+            .playerActionPill(isActive: isActive)
+            .contentShape(.interaction, Rectangle())
+            .contentShape(.hoverEffect, .rect(cornerRadius: 12))
+            .hoverEffect(.highlight, isEnabled: isEnabled)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
+    }
+}
+
+private extension View {
+    /// Shared active-pill styling for `ActionButton` and `BookmarksButton`.
+    func playerActionPill(isActive: Bool) -> some View {
+        foregroundStyle(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background {
+                if isActive {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.tint.opacity(0.14))
+                }
+            }
     }
 }
 

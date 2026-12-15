@@ -23,9 +23,36 @@ public final class PlayerEngine {
     public private(set) var state: State = .idle
     public private(set) var loadedItem: LibraryItem?
     public private(set) var session: PlaybackSession?
-    public private(set) var chapters: [BookChapter] = []
+    public private(set) var chapters: [BookChapter] = [] {
+        didSet {
+            cachedChapterIndex = nil
+            var sorted = true
+            if let first = chapters.first {
+                if first.end < first.start {
+                    sorted = false
+                } else {
+                    for i in 1..<chapters.count {
+                        let prev = chapters[i - 1], curr = chapters[i]
+                        if curr.start < prev.start || curr.start < prev.end || curr.end < curr.start {
+                            sorted = false
+                            break
+                        }
+                    }
+                }
+            }
+            chaptersAreSortedNonOverlapping = sorted
+        }
+    }
     public private(set) var duration: Double = 0
-    public private(set) var currentTime: Double = 0
+    public private(set) var currentTime: Double = 0 {
+        didSet { untrackedCurrentTime = currentTime }
+    }
+    /// Current playback position without registering an `@Observable` dependency.
+    /// Pair with `positionRevision` in observers that extrapolate smooth playback.
+    @ObservationIgnored public private(set) var untrackedCurrentTime: Double = 0
+    /// Incremented only on discrete position changes (load, restore, seek,
+    /// track/book boundary, teardown, or >1.5s drift from extrapolated playback).
+    public private(set) var positionRevision: Int = 0
     public private(set) var rate: Float = 1.0
     public private(set) var coverURL: URL?
     public private(set) var lastError: String?
@@ -40,12 +67,76 @@ public final class PlayerEngine {
     }
 
     public var currentChapter: BookChapter? {
-        Self.chapter(at: currentTime, in: chapters)
+        currentChapterIndex.map { chapters[$0] }
     }
 
     public var currentChapterIndex: Int? {
-        guard let current = currentChapter else { return nil }
-        return chapters.firstIndex(of: current)
+        chapterIndex(at: currentTime, in: chapters)
+    }
+
+    @ObservationIgnored private var cachedChapterIndex: Int?
+    @ObservationIgnored private var chaptersAreSortedNonOverlapping = true
+    @ObservationIgnored private var positionAnchor: (at: Date, position: Double, rate: Float, state: State)?
+
+    private func chapterIndex(at time: Double, in list: [BookChapter]) -> Int? {
+        guard !list.isEmpty else { return nil }
+        if chaptersAreSortedNonOverlapping {
+            if let idx = cachedChapterIndex, list.indices.contains(idx) {
+                let ch = list[idx]
+                if (time >= ch.start && time < ch.end) || (idx == list.count - 1 && time >= ch.start) {
+                    return idx
+                }
+                let nextIdx = idx + 1
+                if nextIdx < list.count {
+                    let next = list[nextIdx]
+                    if (time >= next.start && time < next.end) || (nextIdx == list.count - 1 && time >= next.start) {
+                        cachedChapterIndex = nextIdx
+                        return nextIdx
+                    }
+                }
+            }
+            var lo = 0
+            var hi = list.count - 1
+            var candidate: Int?
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2
+                if list[mid].start <= time {
+                    candidate = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            if let idx = candidate {
+                let ch = list[idx]
+                if (time >= ch.start && time < ch.end) || idx == list.count - 1 {
+                    cachedChapterIndex = idx
+                    return idx
+                }
+            }
+            cachedChapterIndex = nil
+            return nil
+        }
+        if let idx = list.firstIndex(where: { time >= $0.start && time < $0.end }) {
+            cachedChapterIndex = idx
+            return idx
+        }
+        if let last = list.last, time >= last.start {
+            let idx = list.count - 1
+            cachedChapterIndex = idx
+            return idx
+        }
+        cachedChapterIndex = nil
+        return nil
+    }
+
+    private func bumpPositionRevision() {
+        positionAnchor = (Date(), untrackedCurrentTime, rate, state)
+        positionRevision &+= 1
+    }
+
+    private func resetPositionAnchor() {
+        positionAnchor = (Date(), untrackedCurrentTime, rate, state)
     }
 
     /// Book time left: seconds of audio from here to the end.
@@ -63,8 +154,20 @@ public final class PlayerEngine {
     private let service: @MainActor () -> LibraryService
     private let tokenProvider: @MainActor () -> String?
     private let deviceID: String
+    private let deviceModel: String
     public var downloadStore: DownloadStore?
-    public var progressStore = PlaybackProgressStore()
+    @ObservationIgnored private var _progressStore: PlaybackProgressStore?
+    /// Lazily initialized on first read so callers that inject an account-scoped
+    /// store (`AppModel`, `WatchListening`, tests) skip reading default JSON on launch.
+    public var progressStore: PlaybackProgressStore {
+        get {
+            if let _progressStore { return _progressStore }
+            let store = PlaybackProgressStore()
+            _progressStore = store
+            return store
+        }
+        set { _progressStore = newValue }
+    }
     @ObservationIgnored public var journal: ProgressJournal?
     @ObservationIgnored public var history: PositionHistory?
     @ObservationIgnored public var speeds: SpeedStore?
@@ -90,7 +193,12 @@ public final class PlayerEngine {
     public private(set) var pausedByListenerAt: Date?
     /// The sound `playSleepChime` plays; the app supplies it from its
     /// bundle. Nil (as on the watch) means no chime.
-    @ObservationIgnored public var sleepChimeURL: URL?
+    @ObservationIgnored private var _sleepChimeURL: URL?
+    @ObservationIgnored public var sleepChimeURLProvider: (@MainActor () -> URL?)?
+    public var sleepChimeURL: URL? {
+        get { _sleepChimeURL ?? sleepChimeURLProvider?() }
+        set { _sleepChimeURL = newValue }
+    }
     @ObservationIgnored private var sleepChime: AVAudioPlayer?
     @ObservationIgnored private var sleepChimeTask: Task<Void, Never>?
     @ObservationIgnored public var smartRewindEnabled = true
@@ -126,8 +234,8 @@ public final class PlayerEngine {
 
     @ObservationIgnored private var player: AVPlayer?
     @ObservationIgnored private var timeObserver: Any?
-    @ObservationIgnored private var endObserver: NSObjectProtocol?
-    @ObservationIgnored private var failureObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var failureObserver: NSObjectProtocol?
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
 
     /// One audio file positioned on the book's timeline. `currentTime`,
@@ -163,9 +271,10 @@ public final class PlayerEngine {
     /// Whether this book has already fallen back from direct play to server
     /// transcoding, so a failed transcode stops cleanly instead of looping.
     @ObservationIgnored private var attemptedTranscode = false
-    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var saveLoopTask: Task<Void, Never>?
     @ObservationIgnored private var saveCount = 0
+    @ObservationIgnored private var onlineSyncsSinceCompact = 0
     /// The one sync allowed in flight, and whether another was asked for
     /// while it ran. See `requestSync`.
     @ObservationIgnored private var syncTask: Task<Void, Never>?
@@ -209,13 +318,24 @@ public final class PlayerEngine {
         service: @escaping @MainActor () -> LibraryService,
         tokenProvider: @escaping @MainActor () -> String?,
         deviceID: String,
-        lifecycle: AppLifecycle? = nil
+        deviceModel: String,
+        lifecycle: AppLifecycle? = nil,
+        progressStore: PlaybackProgressStore? = nil
     ) {
         self.service = service
         self.tokenProvider = tokenProvider
         self.deviceID = deviceID
+        self.deviceModel = deviceModel
+        self._progressStore = progressStore
         self.beginBackgroundTask = lifecycle?.beginBackgroundTask
         observeSystemEvents(lifecycle: lifecycle)
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for observer in observers { center.removeObserver(observer) }
+        if let endObserver { center.removeObserver(endObserver) }
+        if let failureObserver { center.removeObserver(failureObserver) }
     }
 
     public func attach(nowPlaying: NowPlayingPublishing) {
@@ -274,6 +394,7 @@ public final class PlayerEngine {
             if wasPlaying {
                 player?.pause()
                 state = .paused
+                resetPositionAnchor()
                 // A call or an alarm paused it, not the listener.
                 pausedByListenerAt = nil
                 stopSaveLoop()
@@ -363,6 +484,7 @@ public final class PlayerEngine {
         session = nil
         duration = Self.sane(item.duration) ?? 0
         currentTime = Self.sane(localPosition(for: item.id) ?? 0) ?? 0
+        bumpPositionRevision()
         coverURL = service().coverURL(for: item)
         applyStoredSpeed(for: item.id)
         voiceBoost = speeds?.voiceBoost(for: item.id) ?? false
@@ -385,7 +507,7 @@ public final class PlayerEngine {
             await syncPendingProgress()
             let svc = service()
             async let chaptersCall = svc.chapters(itemId: item.id)
-            async let sessionCall = svc.startPlaybackSession(itemId: item.id, deviceId: deviceID, forceTranscode: forceTranscode)
+            async let sessionCall = svc.startPlaybackSession(itemId: item.id, deviceId: deviceID, deviceModel: deviceModel, forceTranscode: forceTranscode)
             let (chs, sess) = try await (chaptersCall, sessionCall)
             guard loadedItem?.id == item.id else { return }
             adopt(session: sess)
@@ -399,6 +521,7 @@ public final class PlayerEngine {
                 if let local, let server { history?.record(itemID: item.id, from: local.currentTime, to: server, cause: .sync) }
                 currentTime = min(Self.sane(server ?? local?.currentTime ?? 0) ?? 0, duration)
             }
+            bumpPositionRevision()
 
             let streaming = try configurePlayer(session: sess, service: svc, startTime: currentTime)
             isStreaming = streaming
@@ -426,6 +549,7 @@ public final class PlayerEngine {
         loadedIsMarkedPlayed = progressStore.record(for: item.id)?.isFinished == true
         duration = Self.sane(item.duration) ?? 0
         currentTime = Self.sane(localPosition(for: item.id) ?? 0) ?? 0
+        bumpPositionRevision()
         coverURL = service().coverURL(for: item)
         applyStoredSpeed(for: item.id)
         voiceBoost = speeds?.voiceBoost(for: item.id) ?? false
@@ -461,7 +585,7 @@ public final class PlayerEngine {
         // has no place for it to protect; one that cannot answer may.
         var refused = false
         do {
-            sess = try await service().startPlaybackSession(itemId: item.id, deviceId: deviceID)
+            sess = try await service().startPlaybackSession(itemId: item.id, deviceId: deviceID, deviceModel: deviceModel)
         } catch {
             sess = nil
             refused = (error as? APIError)?.isRejection == true
@@ -636,7 +760,7 @@ public final class PlayerEngine {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { @Sendable [weak self] time in
             let seconds = time.seconds
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.tick(itemTime: seconds)
             }
         }
@@ -676,7 +800,7 @@ public final class PlayerEngine {
     func tick(itemTime: Double) {
         accumulateListeningTime()
         guard pendingSeekID == nil, itemTime.isFinite, tracks.indices.contains(trackIndex) else { return }
-        let previousChapterIndex = currentChapterIndex
+        let previousChapterIndex = chapterIndex(at: untrackedCurrentTime, in: chapters)
         var time = tracks[trackIndex].startOffset + itemTime
         // The player may settle a few thousandths short of where it was
         // sent. Until it has played past that point, it is at it.
@@ -684,10 +808,23 @@ public final class PlayerEngine {
             if time < target, target - time < 0.05 { time = target } else { seekTarget = nil }
         }
         currentTime = time
+        let now = Date()
+        if let anchor = positionAnchor, anchor.rate == rate, anchor.state == state {
+            let elapsed = max(now.timeIntervalSince(anchor.at), 0)
+            let expected = anchor.position + (state == .playing ? elapsed * Double(rate) : 0)
+            if abs(expected - time) > 1.5 {
+                positionAnchor = (now, time, rate, state)
+                positionRevision &+= 1
+            }
+        } else {
+            positionAnchor = (now, time, rate, state)
+        }
         if isPlaying, player?.timeControlStatus == .playing { PerfSignpost.endResume() }
-        sleepTimer?.tick()
+        if let sleepTimer, sleepTimer.isActive || sleepTimer.stoppedAt != nil {
+            sleepTimer.tick()
+        }
         onTick?()
-        if previousChapterIndex != currentChapterIndex {
+        if previousChapterIndex != chapterIndex(at: time, in: chapters) {
             nowPlaying?.refreshMetadata()
             elapsedPublished = nil
         } else {
@@ -779,6 +916,7 @@ public final class PlayerEngine {
                 // End-of-chapter timer at a file boundary: stop here rather
                 // than starting the next file.
                 currentTime = boundary
+                bumpPositionRevision()
                 loadTrack(containing: boundary, autoplay: false)
                 sleepTimer?.fire()
                 if previousChapterIndex != currentChapterIndex {
@@ -789,6 +927,7 @@ public final class PlayerEngine {
             }
             // More files in this book: carry straight on into the next one.
             currentTime = boundary
+            bumpPositionRevision()
             loadTrack(containing: currentTime, autoplay: isPlaying)
             publishNowPlaying(chapterChanged: previousChapterIndex != currentChapterIndex)
             return
@@ -799,6 +938,7 @@ public final class PlayerEngine {
         let generation = teardownGeneration
         state = .paused
         currentTime = finishedDuration
+        bumpPositionRevision()
         // A held place ran out: whether the book is finished is settled
         // once the server says where it stands (`settle`).
         guard unsettled == nil else {
@@ -1134,6 +1274,7 @@ public final class PlayerEngine {
         AudioSession.configureForPlayback()
         player.rate = rate
         state = .playing
+        resetPositionAnchor()
         lastTick = Date()
         startSaveLoop()
         if unsettled == nil {
@@ -1165,6 +1306,7 @@ public final class PlayerEngine {
         player?.pause()
         if state == .playing {
             state = .paused
+            resetPositionAnchor()
             pausedByListenerAt = Date()
         }
         if deactivateAudioSession {
@@ -1212,6 +1354,7 @@ public final class PlayerEngine {
         let previousChapterIndex = currentChapterIndex
         let clamped = inBook(seconds)
         currentTime = clamped
+        bumpPositionRevision()
         if let item = loadedItem {
             // An undo is recorded too, so the undo can itself be undone.
             history?.record(itemID: item.id, from: from, to: clamped, cause: cause)
@@ -1291,6 +1434,7 @@ public final class PlayerEngine {
     public func setRate(_ newRate: Float) {
         let clamped = Float(PlaybackSpeed.clamp(Double(newRate)))
         rate = clamped
+        resetPositionAnchor()
         if isPlaying { player?.rate = clamped }
         if let item = loadedItem, rememberSpeedPerBook { speeds?.setSpeed(clamped, for: item.id) }
         nowPlaying?.refreshElapsed()
@@ -1483,6 +1627,11 @@ public final class PlayerEngine {
                     )
                     journal?.markSynced(pending.map(\.seq))
                     sessionSynced = true
+                    onlineSyncsSinceCompact += 1
+                    if onlineSyncsSinceCompact >= 30 {
+                        onlineSyncsSinceCompact = 0
+                        journal?.compact()
+                    }
                 } catch APIError.http(let status, _) where status == 404 {
                     // The server closed the session (stale, or restarted).
                     // Its entries go up as a local session instead.
@@ -1513,7 +1662,6 @@ public final class PlayerEngine {
                 try await svc.updateProgress(itemId: itemID, update: now.update)
             } else {
                 progressStore.markSynced(itemId: itemID)
-                onPositionSaved?(itemID)
             }
         } catch {
             DiagnosticsLog.shared.record("Progress sync failed: \(error.localizedDescription)")
@@ -1551,7 +1699,7 @@ public final class PlayerEngine {
     /// open, the book loaded, and where to move if the server's copy
     /// turns out to be the newer.
     private var upload: ListeningUpload {
-        var upload = ListeningUpload(service: service(), progress: progressStore, journal: journal, history: history, deviceID: deviceID)
+        var upload = ListeningUpload(service: service(), progress: progressStore, journal: journal, history: history, deviceID: deviceID, deviceModel: deviceModel)
         upload.liveSessionID = { [weak self] in self?.sessionIsOpen == true ? self?.session?.id : nil }
         upload.loadedItem = { [weak self] in self?.loadedItem }
         upload.serverWasNewer = { [weak self] server in
@@ -1629,7 +1777,7 @@ public final class PlayerEngine {
                 // sent, and added, a second time.
                 let pending = journal?.unsynced(itemID: item.id).filter { $0.sessionID == session.id } ?? []
                 guard !Task.isCancelled else { return }
-                let body = SessionCloseBody(currentTime: place, timeListened: pending.reduce(0) { $0 + $1.listened }, duration: length)
+                let body = SessionSyncBody(currentTime: place, timeListened: pending.reduce(0) { $0 + $1.listened }, duration: length)
                 try await svc.closeSession(sessionId: session.id, body: body)
                 journal?.markSynced(pending.map(\.seq))
             } catch {
@@ -1719,6 +1867,7 @@ public final class PlayerEngine {
         chapters = []
         currentTime = 0
         duration = 0
+        bumpPositionRevision()
         needsLoadOnPlay = false
         attemptedTranscode = false
     }
@@ -1734,7 +1883,7 @@ extension PlayerEngine: SleepTimerHost {
     }
 
     public func sleepTimerPause() {
-        let chimeWillPlay = sleepTimer?.chimeEnabled == true && sleepChimeURL != nil
+        let chimeWillPlay = sleepTimer?.chimeEnabled == true && (_sleepChimeURL != nil || sleepChimeURLProvider != nil)
         pause(deactivateAudioSession: !chimeWillPlay)
     }
     public func sleepTimerResume() { play(applyingSmartRewind: false) }

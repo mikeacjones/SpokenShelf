@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -606,7 +608,8 @@ final class ServerProbeTests: XCTestCase {
         // No handler: every request fails as offline.
         let result = await probe().check("https://example.com")
         guard case .unreachable(let reason) = result else { return XCTFail("expected unreachable, got \(result)") }
-        XCTAssertEqual(reason, "This iPhone is offline.")
+        XCTAssertEqual(reason, "This device is offline.")
+        XCTAssertEqual(ServerProbe.reason(URLError(.networkConnectionLost)), "This device is offline.")
         XCTAssertTrue(result.message.hasPrefix("No answer."))
     }
 

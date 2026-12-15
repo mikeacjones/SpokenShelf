@@ -4,7 +4,7 @@ title: SpokenShelf Privacy Policy
 
 # SpokenShelf Privacy Policy
 
-_Last updated: 29 November 2026_
+_Last updated: 15 December 2026_
 
 SpokenShelf is an audiobook player for an Audiobookshelf server that you run
 or have an account on. This policy says what the app keeps, where, and who it
@@ -38,9 +38,9 @@ never open Fix Match, the app contacts nothing but your server.
 SpokenShelf has no servers of its own, no analytics, no advertising, no
 tracking, no crash-reporting service, and no third-party SDKs.
 
-## What the app stores on your iPhone
+## What the app stores on your iPhone or iPad
 
-In the iOS Keychain, protected by your device passcode:
+In the iOS or iPadOS Keychain, protected by your device passcode:
 
 - the server address, and the optional local network address;
 - your user name;
@@ -83,19 +83,23 @@ cannot read it. Turning the setting off stops the app from sending or taking
 changes; what is already in iCloud stays there until the app is removed from
 your iCloud storage.
 
-## What the app does with features of your iPhone
+## What the app does with features of your iPhone or iPad
 
 - **Transcribing a bookmark.** When you ask the app to transcribe a bookmark,
   it listens to about forty seconds of the downloaded book with the speech
-  recognition built into iOS. That happens on your device; no audio or text
-  is sent anywhere by the app. iOS may download a speech model for the book's
+  recognition built into iOS and iPadOS. That happens on your device; no audio or text
+  is sent anywhere by the app. iOS or iPadOS may download a speech model for the book's
   language from Apple the first time. The text goes into the bookmark's note,
   which is saved to your server like any note.
 - **Spotlight.** Your books are not in Spotlight unless you turn on "Show
-  Books in Spotlight". When it is on, the app gives iOS each book's title,
+  Books in Spotlight". When it is on, the app gives iOS or iPadOS each book's title,
   author, narrator and series so they can be found from the Home Screen.
   That index stays on your device, and turning the setting off or signing
   out removes it. The app adds no Siri phrases of its own.
+- **Optional fonts.** The additional typefaces in Appearance are not installed
+  with the app. When you first pick one, iOS or iPadOS downloads that typeface
+  from Apple's App Store and keeps it on your device (excluded from backups).
+  No third-party servers are contacted.
 
 ## Diagnostics
 
@@ -105,7 +109,7 @@ device. The log never holds tokens, addresses or user names. It leaves your
 device only if you export it yourself from Settings and choose where to send
 it.
 
-If you have turned on "Share with App Developers" in iOS Settings, Apple may
+If you have turned on "Share with App Developers" in iOS or iPadOS Settings, Apple may
 share crash reports and usage data with the developer under Apple's own
 privacy policy. SpokenShelf adds nothing to those reports.
 

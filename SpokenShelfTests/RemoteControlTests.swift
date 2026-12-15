@@ -1,6 +1,8 @@
 import AVFoundation
 import NowPlaying
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -15,7 +17,7 @@ final class RemoteControlTests: XCTestCase {
 
     override func setUp() async throws {
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         history = PositionHistory(database: try LibraryDatabase.temporary())
         engine.history = history

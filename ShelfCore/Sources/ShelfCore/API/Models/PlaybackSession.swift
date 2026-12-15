@@ -77,26 +77,40 @@ public struct StartSessionRequest: Encodable, Sendable {
     public let forceTranscode: Bool?
     public let forceDirectPlay: Bool?
 
-    public struct DeviceInfo: Encodable, Sendable {
+    public struct DeviceInfo: Codable, Equatable, Sendable {
         public let deviceId: String
         public let clientName: String
         public let clientVersion: String
         public let manufacturer: String
         public let model: String
+
+        public init(
+            deviceId: String,
+            clientName: String,
+            clientVersion: String,
+            manufacturer: String,
+            model: String
+        ) {
+            self.deviceId = deviceId
+            self.clientName = clientName
+            self.clientVersion = clientVersion
+            self.manufacturer = manufacturer
+            self.model = model
+        }
     }
 
     public static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
     }
 
-    public static func ios(deviceId: String, forceTranscode: Bool = false) -> StartSessionRequest {
+    public static func ios(deviceId: String, deviceModel: String, forceTranscode: Bool = false) -> StartSessionRequest {
         StartSessionRequest(
             deviceInfo: .init(
                 deviceId: deviceId,
                 clientName: "SpokenShelf",
                 clientVersion: appVersion,
                 manufacturer: "Apple",
-                model: "iPhone"
+                model: deviceModel
             ),
             supportedMimeTypes: ["audio/mp4", "audio/mpeg", "audio/x-m4a", "audio/aac"],
             mediaPlayer: "avfoundation",

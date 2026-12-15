@@ -18,6 +18,19 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>tv.cruzjones.spokenshelf</string>
+			<key>CFBundleURLRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>spokenshelf</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
@@ -32,30 +45,7 @@
 		<true/>
 	</dict>
 	<key>NSMotionUsageDescription</key>
-	<string>Shaking your phone near the end of a sleep timer adds more time.</string>
-	<key>UIAppFonts</key>
-	<array>
-		<string>Literata-Regular.ttf</string>
-		<string>Literata-Medium.ttf</string>
-		<string>Literata-SemiBold.ttf</string>
-		<string>Literata-Bold.ttf</string>
-		<string>AtkinsonHyperlegibleNext-Regular.ttf</string>
-		<string>AtkinsonHyperlegibleNext-Medium.ttf</string>
-		<string>AtkinsonHyperlegibleNext-SemiBold.ttf</string>
-		<string>AtkinsonHyperlegibleNext-Bold.ttf</string>
-		<string>Manrope-Regular.ttf</string>
-		<string>Manrope-Medium.ttf</string>
-		<string>Manrope-SemiBold.ttf</string>
-		<string>Manrope-Bold.ttf</string>
-		<string>JetBrainsMono-Regular.ttf</string>
-		<string>JetBrainsMono-Medium.ttf</string>
-		<string>JetBrainsMono-SemiBold.ttf</string>
-		<string>JetBrainsMono-Bold.ttf</string>
-		<string>IosevkaTerm-Regular.ttf</string>
-		<string>IosevkaTerm-Medium.ttf</string>
-		<string>IosevkaTerm-SemiBold.ttf</string>
-		<string>IosevkaTerm-Bold.ttf</string>
-	</array>
+	<string>Shaking your device near the end of a sleep timer adds more time.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -128,6 +118,13 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 </dict>
 </plist>

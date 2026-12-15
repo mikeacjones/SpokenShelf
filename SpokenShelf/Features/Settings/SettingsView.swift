@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// An overview of six groups. Each row opens a page holding one group's
 /// settings and shows the page's value where one value stands for it; the
@@ -17,7 +18,7 @@ struct SettingsView: View {
             ThemedForm {
                 Section("Look") {
                     NavigationLink {
-                        AppearanceView()
+                        AppearanceView(device: model.device)
                     } label: {
                         AppearanceSummary()
                     }
@@ -45,9 +46,12 @@ struct SettingsView: View {
                             }
                             Toggle("Show Time at Playback Speed", isOn: $settings.speedAdjustedTime)
                             Toggle("Continue to Next Book in Series", isOn: $settings.continueToNextInSeries)
-                            Toggle("Resume When CarPlay Connects", isOn: $settings.resumeOnCarPlay)
+                            if model.device.supportsCarPlay {
+                                Toggle("Resume When CarPlay Connects", isOn: $settings.resumeOnCarPlay)
+                            }
                         }
                         .navigationTitle("Playback")
+                        .keepsNavigationBar()
                     }
                     .accessibilityIdentifier("settings.playback")
 
@@ -57,7 +61,9 @@ struct SettingsView: View {
                                 LabeledContent("Default Duration", value: "\(settings.sleepTimerMinutes) min")
                             }
                             Toggle("Fade Out", isOn: $settings.sleepTimerFade)
-                            Toggle("Shake to Extend", isOn: $settings.shakeToExtend)
+                            if model.sleepTimer.supportsShake {
+                                Toggle("Shake to Extend", isOn: $settings.shakeToExtend)
+                            }
                             Toggle("Chime When It Stops", isOn: $settings.sleepChime)
                             Picker("Rewind After Sleep", selection: $settings.sleepRewind) {
                                 ForEach(SettingsStore.sleepRewindOptions, id: \.self) { seconds in
@@ -71,6 +77,7 @@ struct SettingsView: View {
                             }
                         }
                         .navigationTitle("Sleep Timer")
+                        .keepsNavigationBar()
                     } label: {
                         LabeledContent("Sleep Timer", value: "\(settings.sleepTimerMinutes) min")
                     }
@@ -97,12 +104,11 @@ struct SettingsView: View {
                                     }
                                 }
                             } footer: {
-                                Text(settings.limitLockScreenControls
-                                     ? "The lock screen, Control Center, CarPlay and headphones offer play and pause only."
-                                     : "With scrubbing off, the lock screen's progress bar can't be dragged, so a stray touch can't move you hours.")
+                                Text(Self.lockScreenFooter(limitControls: settings.limitLockScreenControls, device: model.device))
                             }
                         }
                         .navigationTitle("Lock Screen & Remotes")
+                        .keepsNavigationBar()
                     } label: {
                         // An empty LabeledContent reads as a row with no name,
                         // here and on the Apple Watch row.
@@ -131,17 +137,13 @@ struct SettingsView: View {
                                 NavigationLink("Storage") { StorageView() }
                                     .accessibilityIdentifier("settings.storage")
                             } footer: {
-                                switch settings.nextInSeriesDownload {
-                                case .off:
-                                    EmptyView()
-                                case .atStart:
-                                    Text("When you start a book in a series, the book after it downloads too.")
-                                case .atHalf, .atEighty:
-                                    Text("The next book in a series downloads once you are that far through the one you're listening to, so it is ready when you finish without filling your iPhone early.")
+                                if let footer = Self.nextInSeriesFooter(settings.nextInSeriesDownload, device: model.device) {
+                                    Text(footer)
                                 }
                             }
                         }
                         .navigationTitle("Downloads")
+                        .keepsNavigationBar()
                     } label: {
                         LabeledContent("Downloads", value: StorageView.bytes(model.downloads.totalBytesOnDisk))
                     }
@@ -186,7 +188,9 @@ struct SettingsView: View {
 
                 Section("Account") {
                     NavigationLink {
-                        ThemedForm { ServerSection() }.navigationTitle("Server")
+                        ThemedForm { ServerSection() }
+                            .navigationTitle("Server")
+                            .keepsNavigationBar()
                     } label: {
                         LabeledContent("Server", value: model.isDemo ? "Demo library" : model.auth.serverStore.config.shownHost)
                     }
@@ -203,6 +207,7 @@ struct SettingsView: View {
                             }
                         }
                         .navigationTitle("About")
+                        .keepsNavigationBar()
                     } label: {
                         LabeledContent("About", value: Self.version)
                     }
@@ -211,6 +216,7 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .keepsNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.accessibilityIdentifier("settings.done")
@@ -222,6 +228,26 @@ struct SettingsView: View {
     static var version: String {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+    }
+
+    static func lockScreenFooter(limitControls: Bool, device: AppDevice) -> String {
+        guard limitControls else {
+            return "With scrubbing off, the lock screen's progress bar can't be dragged, so a stray touch can't move you hours."
+        }
+        return device.supportsCarPlay
+            ? "The lock screen, Control Center, CarPlay and headphones offer play and pause only."
+            : "The lock screen, Control Center and headphones offer play and pause only."
+    }
+
+    static func nextInSeriesFooter(_ choice: SettingsStore.NextInSeriesDownload, device: AppDevice) -> String? {
+        switch choice {
+        case .off:
+            return nil
+        case .atStart:
+            return "When you start a book in a series, the book after it downloads too."
+        case .atHalf, .atEighty:
+            return "The next book in a series downloads once you are that far through the one you're listening to, so it is ready when you finish without filling your \(device.name) early."
+        }
     }
 
     private func minuteBinding(_ minutes: Binding<Int>) -> Binding<Date> {
@@ -269,7 +295,12 @@ private struct ServerSection: View {
                     .accessibilityIdentifier("settings.accounts")
             }
             if auth.sessionEnded {
-                SignInAgainNotice()
+                NavigationLink {
+                    SignInAgainForm(isModal: false)
+                } label: {
+                    SignInAgainNoticeLabel()
+                }
+                .accessibilityIdentifier("signInAgain.notice")
             } else if case .signedIn(let user) = auth.state {
                 LabeledContent("Signed In As", value: user.username)
             }
@@ -325,6 +356,18 @@ private struct AccountsView: View {
                             Button("Remove Account", systemImage: "trash", role: .destructive) { removing = account }
                         }
                     }
+                    .confirmationDialog(
+                        "Remove this account?",
+                        isPresented: Binding(
+                            get: { removing?.id == account.id },
+                            set: { if !$0, removing?.id == account.id { removing = nil } }
+                        ),
+                        titleVisibility: .visible
+                    ) {
+                        Button("Remove Account and Its Downloads", role: .destructive) { actions.remove(account.id) }
+                    } message: {
+                        Text("\(account.label.isEmpty ? "This account" : account.label) is signed out on this device, and its downloads, library cache and unsent listening are deleted. Nothing changes on the server.")
+                    }
                 }
                 // Edit shows a delete control on each row, so removing an
                 // account needs neither a swipe nor a long press.
@@ -346,14 +389,9 @@ private struct AccountsView: View {
             }
         }
         .navigationTitle("Accounts")
+        .keepsNavigationBar()
         .toolbar {
             if accounts.saved.count > 1 { ToolbarItem(placement: .topBarTrailing) { EditButton() } }
-        }
-        .confirmationDialog("Remove this account?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                            titleVisibility: .visible, presenting: removing) { account in
-            Button("Remove Account and Its Downloads", role: .destructive) { actions.remove(account.id) }
-        } message: { account in
-            Text("\(account.label.isEmpty ? "This account" : account.label) is signed out on this device, and its downloads, library cache and unsent listening are deleted. Nothing changes on the server.")
         }
     }
 }
@@ -380,6 +418,7 @@ private struct LocalAddressView: View {
             }
         }
         .navigationTitle("Local Address")
+        .keepsNavigationBar()
         .onAppear { address = auth.serverStore.config.localURL }
         .onDisappear(perform: save)
     }
@@ -439,9 +478,60 @@ enum FontLicence: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The licence file's text; nil if it is missing from the bundle.
+    private var header: String {
+        switch self {
+        case .literata:
+            """
+            Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata)
+
+            This Font Software is licensed under the SIL Open Font License, Version 1.1.
+            This license is copied below, and is also available with a FAQ at:
+            http://scripts.sil.org/OFL
+            """
+        case .atkinson:
+            """
+            Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next)
+
+            This Font Software is licensed under the SIL Open Font License, Version 1.1.
+            This license is copied below, and is also available with a FAQ at:
+            https://openfontlicense.org
+            """
+        case .manrope:
+            """
+            Copyright 2018 The Manrope Project Authors (https://github.com/googlefonts/manrope)
+
+            This Font Software is licensed under the SIL Open Font License, Version 1.1.
+            This license is copied below, and is also available with a FAQ at:
+            http://scripts.sil.org/OFL
+            """
+        case .jetBrainsMono:
+            """
+            Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+
+            This Font Software is licensed under the SIL Open Font License, Version 1.1.
+            This license is copied below, and is also available with a FAQ at:
+            https://scripts.sil.org/OFL
+            """
+        case .iosevkaTerm:
+            """
+            Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net)
+
+            This Font Software is licensed under the SIL Open Font License, Version 1.1.
+
+            This license is copied below, and is also available with a FAQ at:
+            http://scripts.sil.org/OFL
+            """
+        }
+    }
+
+    private static let sharedBody: String? = Bundle.main
+        .url(forResource: "OFL-1.1", withExtension: "txt")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+
+    /// The licence's text assembled from this family's copyright notice and
+    /// the shared SIL OFL 1.1 body; nil if `OFL-1.1.txt` is missing.
     var text: String? {
-        Bundle.main.url(forResource: rawValue, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        Self.sharedBody.map { "\(header)\n\n\n\($0)" }
     }
 }
 
@@ -483,7 +573,7 @@ struct StorageView: View {
         List(selection: editMode.isEditing ? $selection : nil) { Group {
             Section {
                 LabeledContent("Used by Downloads", value: Self.bytes(summary.totalBytes))
-                if let free = summary.freeBytes { LabeledContent("Free on iPhone", value: Self.bytes(free)) }
+                if let free = summary.freeBytes { LabeledContent(Self.freeSpaceLabel(device: model.device), value: Self.bytes(free)) }
                 if reclaimable > 0 {
                     Button("Remove Finished Books (\(Self.bytes(reclaimable)))") {
                         model.automaticDownloads.removeAllFinished(loadedItemID: model.player.loadedItem?.id)
@@ -532,6 +622,7 @@ struct StorageView: View {
         .themedScreen()
         .environment(\.editMode, $editMode)
         .navigationTitle("Storage")
+        .keepsNavigationBar()
         .toolbar {
             if !deletable.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -589,6 +680,10 @@ struct StorageView: View {
     static func bytes(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
     }
+
+    static func freeSpaceLabel(device: AppDevice) -> String {
+        "Free on \(device.name)"
+    }
 }
 
 /// The diagnostics file: app and OS version, server version, settings,
@@ -596,11 +691,16 @@ struct StorageView: View {
 /// value, server address or user name ever goes in.
 enum DiagnosticsExport {
     @MainActor
-    static func text(model: AppModel) -> String {
+    static func text(
+        model: AppModel,
+        systemName: String = UIDevice.current.systemName,
+        systemVersion: String = UIDevice.current.systemVersion,
+        deviceModel: String = UIDevice.current.model
+    ) -> String {
         var lines = [
             "SpokenShelf diagnostics",
             "App: \(SettingsView.version)",
-            "iOS: \(UIDevice.current.systemVersion)",
+            "\(systemName): \(systemVersion) (\(deviceModel))",
             "Server version: \(model.player.session?.serverVersion ?? "unknown")",
             "Demo: \(model.isDemo)",
             "Library: \(model.cache.books.count) books, \(model.cache.series.count) series, offline=\(model.cache.isOffline)",
@@ -740,6 +840,7 @@ private struct WatchStorageSettingsView: View {
         }
         .navigationTitle("Apple Watch")
         .navigationBarTitleDisplayMode(.inline)
+        .keepsNavigationBar()
         .toolbar {
             if !books.isEmpty || !kept.isEmpty { EditButton() }
         }
@@ -771,7 +872,7 @@ private struct WatchBookPicker: View {
                 let shown = Set((inProgress + upNext).map(\.id))
                 section("In Progress", inProgress)
                 section("Up Next", upNext)
-                section("All Books", LibraryQuery.sorted(cache.books.filter { !shown.contains($0.id) }, by: .title, progress: cache.progress))
+                section("All Books", LibraryQuery.sorted(cache.books.filter { !shown.contains($0.id) }, by: .title))
             } else {
                 section(nil, cache.searchIndex.search(query).bookIDs.compactMap { cache.book(id: $0) })
             }
@@ -779,6 +880,7 @@ private struct WatchBookPicker: View {
         .searchable(text: $query, prompt: "Books")
         .navigationTitle("Add Books")
         .navigationBarTitleDisplayMode(.inline)
+        .keepsNavigationBar()
     }
 
     @ViewBuilder private func section(_ title: String?, _ books: [LibraryItem]) -> some View {
@@ -830,6 +932,7 @@ private struct WatchListPicker: View {
         }
         .navigationTitle("Add List")
         .navigationBarTitleDisplayMode(.inline)
+        .keepsNavigationBar()
     }
 }
 

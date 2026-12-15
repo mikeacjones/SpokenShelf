@@ -1,5 +1,6 @@
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// Where one account keeps what is its own, and how it reaches its server:
 /// its secrets, its files, its saved choices, its network client. The app

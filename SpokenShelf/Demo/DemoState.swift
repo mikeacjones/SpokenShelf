@@ -1,5 +1,6 @@
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// What a demo user can change: progress, bookmarks, open sessions, tokens.
 /// Lives in memory for the life of the process; `DemoServer.reset()` puts
@@ -46,10 +47,12 @@ struct DemoState: Sendable {
     var bookmarks: [Bookmark] = []
     var sessions: [String: Session] = [:]
     var hiddenSeries: [String] = []
+    #if DEBUG
     /// Titles changed by applying a match, by book.
     var titles: [String: String] = [:]
     /// Tags changed by an edit, by book.
     var tags: [String: [String]] = [:]
+    #endif
     var serial = 0
 
     init(catalog: DemoCatalog) {

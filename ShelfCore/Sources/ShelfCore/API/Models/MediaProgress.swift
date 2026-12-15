@@ -61,7 +61,7 @@ public struct MediaProgress: Decodable, Hashable, Identifiable, Sendable {
 }
 
 /// Payload to PATCH /api/me/progress/:libraryItemId
-public struct MediaProgressUpdate: Encodable, Sendable {
+public struct MediaProgressUpdate: Codable, Equatable, Sendable {
     public var duration: Double?
     public var currentTime: Double?
     public var progress: Double?
@@ -81,4 +81,17 @@ public struct MediaProgressUpdate: Encodable, Sendable {
         self.isFinished = isFinished
         self.hideFromContinueListening = hideFromContinueListening
     }
+}
+
+public struct MediaProgressListResponse: Decodable, Sendable {
+    public let mediaProgress: [MediaProgress]
+}
+
+/// One element of `PATCH /api/me/progress/batch/update`.
+public struct MediaProgressBatchUpdate: Encodable, Sendable {
+    public let libraryItemId: String
+    public var duration: Double?
+    public var currentTime: Double?
+    public var progress: Double?
+    public var isFinished: Bool?
 }

@@ -98,6 +98,7 @@ extension DownloadStore {
 
     public func markPlayed(id: String, at date: Date = .now) {
         guard var record = records[id] else { return }
+        if let previous = record.lastPlayedAt, abs(date.timeIntervalSince(previous)) < 60 { return }
         record.lastPlayedAt = date
         upsert(record)
     }
@@ -201,6 +202,7 @@ extension DownloadStore {
         // With records that could not be read, a file no record names may
         // be one of theirs: nothing is deleted on that evidence.
         guard !couldNotReadRecords else { return result }
+        completeIDs.removeAll()
 
         var dangling: [String] = []
         for record in records.values where record.status == .completed {

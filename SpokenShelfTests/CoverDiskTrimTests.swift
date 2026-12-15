@@ -76,4 +76,72 @@ final class CoverDiskTrimTests: XCTestCase {
         XCTAssertEqual(CoverImageCache.trim(directory), 0)
         XCTAssertEqual(CoverImageCache.trim(directory.appendingPathComponent("none")), 0)
     }
+
+    @MainActor
+    func test_smallThumbnailDoesNotPoisonLargerRequest() async throws {
+        let host = "covers-bucket-\(UUID().uuidString.lowercased()).test"
+        let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 1200), format: {
+            let f = UIGraphicsImageRendererFormat()
+            f.scale = 1
+            return f
+        }()).jpegData(withCompressionQuality: 0.5) { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 1200))
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OfflineURLProtocol.self]
+        CoverImageCache.shared.session = URLSession(configuration: config)
+        defer {
+            OfflineURLProtocol.reset()
+            CoverImageCache.shared.session = .shared
+            CoverImageCache.shared.removeAll()
+        }
+        OfflineURLProtocol.handler = { _ in (200, jpeg) }
+
+        let rawURL = URL(string: "https://\(host)/api/items/b1/cover")!
+        let loadedThumb = await CoverImageCache.shared.load(rawURL, maxPixel: 120)
+        let thumb = try XCTUnwrap(loadedThumb)
+        XCTAssertLessThanOrEqual(max(thumb.size.width, thumb.size.height) * thumb.scale, 120)
+
+        let full = try XCTUnwrap(CoverImageCache.shared.cached(rawURL, maxPixel: 1200))
+        XCTAssertGreaterThan(max(full.size.width, full.size.height) * full.scale, 600)
+    }
+
+    @MainActor
+    func test_largerSiblingOnDiskReusedWithoutNetwork() async throws {
+        let host = "covers-sibling-\(UUID().uuidString.lowercased()).test"
+        let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 600), format: {
+            let f = UIGraphicsImageRendererFormat()
+            f.scale = 1
+            return f
+        }()).jpegData(withCompressionQuality: 0.5) { ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 600))
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OfflineURLProtocol.self]
+        CoverImageCache.shared.session = URLSession(configuration: config)
+        defer {
+            OfflineURLProtocol.reset()
+            CoverImageCache.shared.session = .shared
+            CoverImageCache.shared.removeAll()
+        }
+        OfflineURLProtocol.handler = { _ in (200, jpeg) }
+
+        let base = URL(string: "https://\(host)/api/items/b2/cover")!
+        let url600 = try XCTUnwrap(CoverURL.url(base: base, width: 200, scale: 3))
+        let url240 = try XCTUnwrap(CoverURL.url(base: base, width: 56, scale: 3))
+        _ = await CoverImageCache.shared.load(url600, maxPixel: 600)
+        XCTAssertEqual(OfflineURLProtocol.receivedRequests.filter { $0.url?.host == host }.count, 1)
+
+        // Memory hit from larger sibling avoids network.
+        let smallerFromMemory = await CoverImageCache.shared.load(url240, maxPixel: 168)
+        XCTAssertNotNil(smallerFromMemory)
+        XCTAssertEqual(OfflineURLProtocol.receivedRequests.filter { $0.url?.host == host }.count, 1)
+
+        // Even after memory cache miss, disk sibling avoids network.
+        OfflineURLProtocol.handler = { _ in (500, Data()) }
+        XCTAssertNotNil(CoverImageCache.shared.cached(url240, maxPixel: 168))
+        XCTAssertEqual(OfflineURLProtocol.receivedRequests.filter { $0.url?.host == host }.count, 1)
+    }
 }

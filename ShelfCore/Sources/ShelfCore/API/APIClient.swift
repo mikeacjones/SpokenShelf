@@ -201,3 +201,10 @@ public struct EmptyResponse: Decodable, Sendable {}
 public struct EmptyBody: Encodable, Sendable {
     public init() {}
 }
+
+package struct Lenient<Value: Decodable>: Decodable {
+    package let value: Value?
+    package init(from decoder: Decoder) {
+        value = try? Value(from: decoder)
+    }
+}

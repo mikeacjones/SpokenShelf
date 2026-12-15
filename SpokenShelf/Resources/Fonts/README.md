@@ -1,9 +1,19 @@
-# Bundled fonts
+# Optional fonts
 
 All five families are licensed under the SIL Open Font License 1.1; the
-licence texts are next to the fonts and are shown in Settings, About,
-Licences. None declares a Reserved Font Name, so the subsets keep their
-names.
+per-family licence files stay here for repository readers and public releases,
+while the app ships one shared `SpokenShelf/Resources/OFL-1.1.txt` and shows
+each family's full licence in Settings, About, Licences. None declares a
+Reserved Font Name, so the subsets keep their names.
+
+The twenty `.ttf` files stay in this folder for screenshot and cover scripts
+and are excluded from `SpokenShelf.app`. Instead, `scripts/pack_fonts.swift`
+packs each family's four weights into one LZMA-compressed `.fontpack` under
+`SpokenShelf/Resources/FontPacks/`, tagged for Apple On-Demand Resources
+(`font-<choice>`) so the initial app download carries zero font bytes. On first
+selection, `OnDemandFonts` fetches that family's pack from Apple, unpacks it
+into `Application Support/Fonts/<choice>/` (excluded from backups), and
+registers the four weights with CoreText.
 
 | Family | Version | Source |
 | --- | --- | --- |
@@ -45,4 +55,5 @@ and `Manrope-VF.ttf`, then:
 
 ```sh
 python3 scripts/build_fonts.py path/to/originals SpokenShelf/Resources/Fonts
+swift scripts/pack_fonts.swift
 ```

@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -209,5 +211,35 @@ final class WatchBridgeTests: XCTestCase {
         try await watch.send(.playBook(id: "no-such-book"))
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(model.player.loadedItem?.id, books[1].id, "an unknown book changes nothing")
+    }
+
+    func test_unpairedPhonePushesNoContextsUntilWatchAppAppearsAndSmoothTicksSkipPositionRevision() async throws {
+        let book = try untouchedBooks(1)[0]
+        await model.player.load(item: book)
+        model.player.play()
+        XCTAssertEqual(model.player.state, .playing)
+        let revBefore = model.player.positionRevision
+        model.player.tick(itemTime: model.player.currentTime + 0.5)
+        XCTAssertEqual(model.player.positionRevision, revBefore, "smooth playback tick within 1.5s must not bump positionRevision")
+
+        model.player.seek(to: 45, cause: .scrub)
+        XCTAssertEqual(model.player.positionRevision, revBefore + 1, "explicit seek must bump positionRevision")
+        model.player.pause()
+
+        let (phoneWire, watchWire) = InMemoryWatchLinkTransport.pair()
+        phoneWire.hasCounterpartApp = false
+        phoneWire.isCounterpartPaired = false
+        let other = AppModel(isDemo: true)
+        defer { other.player.teardown() }
+        let bridge = WatchBridge(model: other, link: PhoneSideLink(transport: phoneWire))
+        let watch = WatchSideLink(transport: watchWire)
+        bridge.start()
+        watch.start()
+        XCTAssertTrue(phoneWire.sentContexts.isEmpty, "unpaired phone must not push WatchConnectivity contexts")
+
+        phoneWire.isCounterpartPaired = true
+        phoneWire.hasCounterpartApp = true
+        phoneWire.onReachabilityChange?()
+        await eventually("installing watch app arms publishing") { !phoneWire.sentContexts.isEmpty }
     }
 }

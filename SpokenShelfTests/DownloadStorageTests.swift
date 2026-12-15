@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -201,5 +203,29 @@ final class DownloadStorageTests: XCTestCase {
         manager.removeAll()
         XCTAssertEqual(transport.active.count, 0)
         XCTAssertNil(store.record(for: "x"))
+    }
+
+    func test_markPlayedSkipsPersistWithinSixtySecondsAndIsCompleteDetectsMissingFiles() throws {
+        let rec = try seedBook("a", sizes: [100])
+        var writes = 0
+        store.writeMetadata = { data, url in
+            writes += 1
+            try data.write(to: url, options: .atomic)
+        }
+
+        let t0 = Date(timeIntervalSince1970: 10_000)
+        store.markPlayed(id: "a", at: t0)
+        XCTAssertEqual(writes, 1)
+
+        store.markPlayed(id: "a", at: t0.addingTimeInterval(30))
+        XCTAssertEqual(writes, 1, "within 60s avoids rewriting downloads.json")
+
+        store.markPlayed(id: "a", at: t0.addingTimeInterval(60))
+        XCTAssertEqual(writes, 2, "at >= 60s persists updated lastPlayedAt")
+
+        XCTAssertTrue(store.isComplete("a"))
+        try FileManager.default.removeItem(at: store.localURL(for: rec.resolvedParts[0]))
+        XCTAssertNil(store.localTracks(for: "a"), "localTracks still verifies disk files")
+        XCTAssertFalse(store.isComplete("a"), "isComplete reflects missing file invalidated by localTracks")
     }
 }

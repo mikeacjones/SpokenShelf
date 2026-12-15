@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Every saved account's library in one place: what is in progress
 /// anywhere, then each account's books, with one search across them all.
@@ -13,38 +14,41 @@ struct AllAccountsView: View {
     @State private var query = ""
 
     var body: some View {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespaces)
+        let found = trimmedQuery.isEmpty ? [] : library.search(query)
+        let showsNoResults = !trimmedQuery.isEmpty && found.isEmpty
         List {
-            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if trimmedQuery.isEmpty {
                 let inProgress = library.inProgress
                 if !inProgress.isEmpty {
                     Section("In Progress") { ForEach(inProgress) { row($0, showsAccount: true) } }
                 }
                 ForEach(library.sources) { source in
                     Section {
-                        if source.books.isEmpty {
+                        if source.entries.isEmpty {
                             // Explained, not hidden.
                             Text(source.isSignedIn ? "Nothing synced yet. Switch to this account once to load its library." : "Signed out.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(library.all.filter { $0.accountID == source.id }.sorted {
-                                SortKey.ignoringArticle($0.book.title).localizedCaseInsensitiveCompare(SortKey.ignoringArticle($1.book.title)) == .orderedAscending
-                            }) { row($0, showsAccount: false) }
+                            ForEach(source.entries) { row($0, showsAccount: false) }
                         }
                     } header: {
                         Text(source.label.isEmpty ? "Not signed in" : source.label)
                     }
                 }
-            } else {
-                let found = library.search(query)
-                if found.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                } else {
-                    ForEach(found) { row($0, showsAccount: true) }
-                }
+            } else if !showsNoResults {
+                ForEach(found) { row($0, showsAccount: true) }
             }
         }
         .listStyle(.plain)
+        .readableListWidth()
+        .overlay {
+            if showsNoResults {
+                ContentUnavailableView.search(text: query)
+                    .emptyStateBottomOffset()
+            }
+        }
         .themedScreen()
         .navigationTitle("All Accounts")
         .accessibilityIdentifier("allAccounts")
@@ -82,6 +86,8 @@ struct AllAccountsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+        .hoverEffect(.highlight)
         .themedText()
         .themedPlainRows()
         .accessibilityHint(entry.accountID == accounts.activeID ? "Opens this book" : "Switches to \(entry.accountLabel) and opens this book")

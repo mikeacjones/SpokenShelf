@@ -1,5 +1,6 @@
 import ShelfCore
 import WatchKit
+import ShelfWatchCore
 
 /// Receives what SwiftUI's `App` has no hook for: the background tasks the
 /// system starts the app for.

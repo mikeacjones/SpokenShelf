@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// A "Test Connection" button for a server address, with its result on the
 /// line below. Used on the sign-in screen and for the local address in

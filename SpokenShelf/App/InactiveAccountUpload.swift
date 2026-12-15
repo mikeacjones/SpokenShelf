@@ -1,5 +1,6 @@
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// Sends the listening of accounts that are not on screen.
 ///
@@ -45,11 +46,11 @@ enum InactiveAccountUpload {
     /// - Parameter restored: the account's sign-in, if the caller has
     ///   already restored it, so the server is not asked twice.
     @discardableResult
-    static func send(_ environment: AccountEnvironment, restored: AuthStore? = nil) async -> Bool {
+    static func send(_ environment: AccountEnvironment, restored: AuthStore? = nil, device: AppDevice = .current) async -> Bool {
         let id = environment.id
         // One sender for an account at a time.
         guard id != onScreen, sending[id] == nil else { return false }
-        let task = Task { await upload(environment, restored: restored) }
+        let task = Task { await upload(environment, restored: restored, device: device) }
         sending[id] = task
         let sent = await task.value
         sending[id] = nil
@@ -65,7 +66,7 @@ enum InactiveAccountUpload {
         sending[id]?.cancel()
     }
 
-    private static func upload(_ environment: AccountEnvironment, restored: AuthStore?) async -> Bool {
+    private static func upload(_ environment: AccountEnvironment, restored: AuthStore?, device: AppDevice) async -> Bool {
         let id = environment.id
         guard environment.hasSignIn, let database = environment.openExistingDatabase() else { return false }
         let auth = restored ?? environment.auth()
@@ -73,7 +74,7 @@ enum InactiveAccountUpload {
         let journal = ProgressJournal(database: database)
         var upload = ListeningUpload(
             service: LibraryService(client: auth.client), progress: progress, journal: journal,
-            history: PositionHistory(database: database), deviceID: DeviceID.current
+            history: PositionHistory(database: database), deviceID: DeviceID.current, deviceModel: device.name
         )
         // Stops the moment the account comes on screen, is signed out
         // or is removed: from then its stores are not this upload's.

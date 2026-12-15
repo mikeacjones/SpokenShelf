@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -870,9 +872,11 @@ final class WatchListeningTests: XCTestCase {
     }
 
     /// Previous and next chapter step from where the book stands, not
-    /// from the 0:00 it was loaded at.
+    /// from the 0:00 it was loaded at. The place is three quarters in so
+    /// it falls well inside a chapter: on a chapter's first 3 s, previous
+    /// chapter goes back a chapter rather than restarting this one.
     func test_aChapterStepBeforeTheServerSaysWhereTheBookStandsCountsFromThere() async throws {
-        let (id, place) = try await bookHeardElsewhere()
+        let (id, place) = try await bookHeardElsewhere(at: { ($0 * 0.75).rounded(.down) })
         LatePlayURLProtocol.delay = 0.5
         defer { LatePlayURLProtocol.delay = 0 }
         _ = await listening.play(bookID: id)
@@ -991,6 +995,10 @@ final class DeviceLogTests: XCTestCase {
         (1...5).forEach { log.record("line \($0)") }
         XCTAssertEqual(log.entries.map(\.text), ["line 3", "line 4", "line 5"])
         XCTAssertEqual(DeviceLog(file: file, capacity: 3).entries.map(\.text), ["line 3", "line 4", "line 5"])
+        (6...10).forEach { log.record("line \($0)") }
+        let diskLines = (try? String(contentsOf: file, encoding: .utf8).split(separator: "\n").count) ?? 0
+        XCTAssertLessThanOrEqual(diskLines, 6, "disk log compacts once lines exceed capacity * 2")
+        XCTAssertEqual(DeviceLog(file: file, capacity: 3).entries.map(\.text), ["line 8", "line 9", "line 10"])
         log.clear()
         XCTAssertTrue(log.entries.isEmpty)
         XCTAssertTrue(DeviceLog(file: file).entries.isEmpty)

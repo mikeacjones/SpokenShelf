@@ -2,6 +2,7 @@ import Observation
 import ShelfCore
 import WatchKit
 import WidgetKit
+import ShelfWatchCore
 
 /// What the watch app's screens draw from: the link to the phone, and one
 /// place to send a command from with the same feedback everywhere.
@@ -20,13 +21,22 @@ final class WatchModel {
     let listening: WatchListening?
     /// The watch's sign-in as the screens show it: the account's, or in
     /// demo mode the stand-in's.
+    #if DEBUG
     var accountStatus: WatchAccountSession.Status? { account?.status ?? demoAccountStatus }
     @ObservationIgnored private var demoAccountStatus: WatchAccountSession.Status?
+    #else
+    var accountStatus: WatchAccountSession.Status? { account?.status }
+    #endif
     /// Which player Now Playing shows and controls.
     enum Source { case phone, watch }
     private(set) var source: Source = .phone
+    /// The progress bar scope last heard from the phone, cached off
+    /// `UserDefaults` so 2 Hz Now Playing redraws never touch defaults.
+    private(set) var progressScope: ScrubberScope = RemoteNowPlaying.RememberedScope.current()
+    #if DEBUG
     /// Keeps the stand-in phone alive in demo mode.
     @ObservationIgnored private let demoPhone: DemoPhone?
+    #endif
 
     /// The app's model: the real link, or with `-demo` a scripted phone in
     /// memory, so the screens can be shown and tested with no iPhone.
@@ -50,7 +60,6 @@ final class WatchModel {
             wirePlayer()
             return
         }
-        #endif
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains(DemoPhone.launchArgument) {
             let (phoneWire, watchWire) = InMemoryWatchLinkTransport.pair()
@@ -72,20 +81,21 @@ final class WatchModel {
             } else {
                 listening = nil
             }
-        } else {
-            demoPhone = nil
-            link = WatchSideLink(transport: WatchConnectivityTransport.makeIfSupported() ?? InMemoryWatchLinkTransport())
-            let auth = AuthStore()
-            account = WatchAccountSession(link: link, auth: auth)
-            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-            let log = DeviceLog(file: support.appendingPathComponent("device-log.txt"))
-            listening = WatchListening(auth: auth, directory: support.appendingPathComponent("Listening", isDirectory: true),
-                                       deviceID: DeviceID.current, lifecycle: .watch, log: log)
-            // The phone's diagnostics export gets the watch's log too.
-            log.onLine = { [link] line in link.forward(deviceLog: line) }
-            wirePlayer()
+            return
         }
+        demoPhone = nil
+        #endif
+        link = WatchSideLink(transport: WatchConnectivityTransport.makeIfSupported() ?? InMemoryWatchLinkTransport())
+        let auth = AuthStore()
+        account = WatchAccountSession(link: link, auth: auth)
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let log = DeviceLog(file: support.appendingPathComponent("device-log.txt"))
+        listening = WatchListening(auth: auth, directory: support.appendingPathComponent("Listening", isDirectory: true),
+                                   deviceID: DeviceID.current, lifecycle: .watch, log: log)
+        // The phone's diagnostics export gets the watch's log too.
+        log.onLine = { [link] line in link.forward(deviceLog: line) }
+        wirePlayer()
     }
 
     /// Gives the watch's own player the shelf's places and the system's
@@ -105,7 +115,9 @@ final class WatchModel {
 
     func start() async {
         link.start()
+        #if DEBUG
         demoPhone?.start()
+        #endif
         keepWidget()
         #if DEBUG
         if let (server, auth, phone) = testServer {
@@ -157,6 +169,7 @@ final class WatchModel {
         } onChange: { [weak self] in
             Task { @MainActor in self?.keepStorage() }
         }
+        listening.downloadsChanged()
         listening.removeFinished(finished)
         // Not on every tick of a download's progress, which is what most
         // changes to the records are: only when what it depends on did.
@@ -233,8 +246,9 @@ final class WatchModel {
     /// Playing is on it, else the phone's.
     var widgetSnapshot: WatchWidgetSnapshot {
         if source == .watch, let player = listening?.player, let item = player.loadedItem {
+            _ = player.positionRevision
             return WatchWidgetSnapshot(bookID: item.id, title: item.title, author: item.authorName,
-                                       position: player.currentTime, duration: player.duration, isPlaying: player.isPlaying,
+                                       position: player.untrackedCurrentTime, duration: player.duration, isPlaying: player.isPlaying,
                                        rate: Double(player.rate))
         }
         return WatchWidgetSnapshot(phone: link.player)
@@ -245,8 +259,14 @@ final class WatchModel {
     /// Writes the widget's snapshot whenever it would look different,
     /// and asks the system to redraw it.
     private func keepWidget() {
-        let snapshot = withObservationTracking { widgetSnapshot } onChange: { [weak self] in
+        let (snapshot, phoneScope) = withObservationTracking {
+            (widgetSnapshot, link.player?.progressScope)
+        } onChange: { [weak self] in
             Task { @MainActor in self?.keepWidget() }
+        }
+        if let phoneScope, phoneScope != progressScope {
+            progressScope = phoneScope
+            RemoteNowPlaying.RememberedScope.remember(phoneScope)
         }
         // Just launched, with no word from the phone yet and nothing
         // playing here: what the widget shows from last time stands
@@ -301,20 +321,23 @@ final class WatchModel {
         // With a borrowed token that has run out, the watch is still on
         // its account: what is on it plays, as its status line says.
         case .signedIn, .needsPhoneToRenew: return true
-        default: return isSignedInForTest
+        default:
+            #if DEBUG
+            return isSignedInForTest
+            #else
+            return false
+            #endif
         }
     }
 
-    private var isSignedInForTest = false
     #if DEBUG
+    private var isSignedInForTest = false
     @ObservationIgnored private var testServer: (TestServer, AuthStore, DemoPhone)?
     #endif
 
     /// The phone's loaded book joined with its chapters, or nil.
     var nowPlaying: RemoteNowPlaying? {
-        // Kept for the watch's own player, which has no phone to ask.
-        RemoteNowPlaying.RememberedScope.remember(link.player?.progressScope)
-        return RemoteNowPlaying(player: link.player, shelf: link.shelf)
+        RemoteNowPlaying(player: link.player, shelf: link.shelf)
     }
 
     /// Sends a command to the phone's player, with a tap you can feel when

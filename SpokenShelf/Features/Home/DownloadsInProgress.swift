@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// The downloads that are not finished yet, as one thing to show: how far
 /// along they are together, and what state they are in.
@@ -81,32 +82,60 @@ struct DownloadsInProgress: Equatable {
 }
 
 /// Home's sign that books are downloading: a ring filling as they come
-/// in. A tap opens the list of them. The list is presented by the
-/// screen, not from here: this goes away when the last download ends,
-/// and would take an open list with it.
+/// in. A tap opens the downloads list anchored directly to this toolbar
+/// button as a `.popover` (adapting to a `.sheet` in compact/short windows).
+/// Stays mounted while `isShowingList` is true (falling back to
+/// `arrow.down.circle` if transfers finish or are cancelled while open)
+/// so the popover anchor never unmounts mid-session.
 struct DownloadsIndicator: View {
     @Environment(DownloadStore.self) private var downloads
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var isShowingList: Bool
+
+    static func isVisible(inProgress: DownloadsInProgress, isShowingList: Bool) -> Bool {
+        !inProgress.isEmpty || isShowingList
+    }
+
+    static func showsFallbackGlyph(inProgress: DownloadsInProgress, isShowingList: Bool) -> Bool {
+        inProgress.isEmpty && isShowingList
+    }
 
     var body: some View {
         let inProgress = DownloadsInProgress(Array(downloads.records.values))
-        if !inProgress.isEmpty {
+        if Self.isVisible(inProgress: inProgress, isShowingList: isShowingList) {
             Button { isShowingList = true } label: {
-                ZStack {
-                    Circle().stroke(Color.accentColor.opacity(0.25), lineWidth: 2.5)
-                    Circle().trim(from: 0, to: max(inProgress.progress, 0.03))
-                        .stroke(inProgress.state == .failed ? Color.orange : Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(.easeOut(duration: 0.3), value: inProgress.progress)
-                    Image(systemName: glyph(inProgress.state))
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(inProgress.state == .failed ? Color.orange : Color.accentColor)
+                if Self.showsFallbackGlyph(inProgress: inProgress, isShowingList: isShowingList) {
+                    Image(systemName: "arrow.down.circle")
+                        .frame(width: 24, height: 24)
+                } else {
+                    ZStack {
+                        Circle().stroke(Color.accentColor.opacity(0.25), lineWidth: 2.5)
+                        Circle().trim(from: 0, to: max(inProgress.progress, 0.03))
+                            .stroke(inProgress.state == .failed ? Color.orange : Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.easeOut(duration: 0.3), value: inProgress.progress)
+                        Image(systemName: glyph(inProgress.state))
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(inProgress.state == .failed ? Color.orange : Color.accentColor)
+                    }
+                    .frame(width: 24, height: 24)
                 }
-                .frame(width: 24, height: 24)
             }
             .accessibilityLabel("Downloads")
-            .accessibilityValue(inProgress.spoken)
+            .accessibilityValue(inProgress.isEmpty ? "" : inProgress.spoken)
             .accessibilityIdentifier("home.downloads")
+            .popover(isPresented: $isShowingList) {
+                DownloadsSheet()
+                    .popoverFrame(DownloadsSheet.popoverSize(
+                        isRegular: sizeClass == .regular,
+                        isAccessibilitySize: typeSize.isAccessibilitySize
+                    ))
+                    .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .themed()
+            }
         }
     }
 
@@ -126,6 +155,16 @@ struct DownloadsSheet: View {
     @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
 
+    static func popoverSize(isRegular: Bool, isAccessibilitySize: Bool) -> PopoverSize? {
+        guard isRegular else { return nil }
+        return PopoverSize(
+            minWidth: 360,
+            idealWidth: isAccessibilitySize ? 480 : 380,
+            minHeight: 260,
+            idealHeight: isAccessibilitySize ? 520 : 380
+        )
+    }
+
     var body: some View {
         let inProgress = DownloadsInProgress(Array(downloads.records.values))
         NavigationStack {
@@ -141,6 +180,7 @@ struct DownloadsSheet: View {
             }
             .navigationTitle("Downloads")
             .navigationBarTitleDisplayMode(.inline)
+            .keepsNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !inProgress.isEmpty {
@@ -156,7 +196,6 @@ struct DownloadsSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
         .accessibilityIdentifier("downloads.sheet")
     }
 }

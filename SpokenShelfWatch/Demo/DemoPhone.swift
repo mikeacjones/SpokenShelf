@@ -1,5 +1,7 @@
+#if DEBUG
 import Foundation
 import ShelfCore
+import ShelfWatchCore
 
 /// A stand-in for the iPhone, for `-demo` launches: UI tests, previews
 /// and screenshots. It holds a small shelf and a pretend player, answers
@@ -117,3 +119,4 @@ final class DemoPhone {
         link.publish(player: state)
     }
 }
+#endif

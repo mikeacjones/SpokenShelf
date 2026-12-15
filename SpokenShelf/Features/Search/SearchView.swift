@@ -1,6 +1,7 @@
 import ShelfCore
 import SwiftUI
 import os
+import ShelfPhoneCore
 
 /// Recent searches: at most ten, newest first, persisted.
 @MainActor
@@ -40,9 +41,16 @@ struct SearchView: View {
     @State private var recents: [String] = []
     private var recentStore: RecentSearches { RecentSearches(defaults: model.defaults) }
 
+    static func showsIdlePrompt(query: String, recents: [String]) -> Bool {
+        query.trimmingCharacters(in: .whitespaces).isEmpty && recents.isEmpty
+    }
+
     var body: some View {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespaces)
+        let isIdle = Self.showsIdlePrompt(query: query, recents: recents)
+        let hasNoResults = !trimmedQuery.isEmpty && results.isEmpty && serverBooks.isEmpty && bookmarkResults.isEmpty
         List {
-            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if trimmedQuery.isEmpty {
                 if !recents.isEmpty {
                     Section {
                         ForEach(recents, id: \.self) { recent in
@@ -67,15 +75,25 @@ struct SearchView: View {
                     }
                     .themedGroupedRows()
                 }
-            } else if results.isEmpty && serverBooks.isEmpty && bookmarkResults.isEmpty {
-                ContentUnavailableView.search(text: query)
-                    .listRowSeparator(.hidden)
-                    .themedGroupedRows()
-            } else {
+            } else if !hasNoResults {
                 resultSections.themedGroupedRows()
             }
         }
         .listStyle(.insetGrouped)
+        .readableListWidth()
+        .overlay {
+            if isIdle {
+                ContentUnavailableView(
+                    "Search Your Library",
+                    systemImage: "magnifyingglass",
+                    description: Text("Find books, series, authors, narrators, tags, and bookmarks.")
+                )
+                .emptyStateBottomOffset()
+            } else if hasNoResults {
+                ContentUnavailableView.search(text: query)
+                    .emptyStateBottomOffset()
+            }
+        }
         .themedScreen()
         .navigationTitle("Search")
         // A bookmark edited or deleted elsewhere must not linger here.

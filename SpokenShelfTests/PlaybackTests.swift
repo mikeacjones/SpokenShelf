@@ -1,6 +1,8 @@
 import AVFoundation
 import AudioToolbox
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -72,13 +74,15 @@ final class StartSessionRequestTests: XCTestCase {
     }
 
     func test_encodes_expected_fields() throws {
-        let req = StartSessionRequest.ios(deviceId: "dev-123")
+        let req = StartSessionRequest.ios(deviceId: "dev-123", deviceModel: "iPhone")
         let data = try JSONEncoder().encode(req)
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let device = obj?["deviceInfo"] as? [String: Any]
-        XCTAssertEqual(device?["deviceId"] as? String, "dev-123")
-        XCTAssertEqual(device?["clientName"] as? String, "SpokenShelf")
-        XCTAssertEqual(device?["manufacturer"] as? String, "Apple")
+        let device = try XCTUnwrap(obj?["deviceInfo"] as? [String: Any])
+        XCTAssertEqual(Set(device.keys), ["deviceId", "clientName", "clientVersion", "manufacturer", "model"])
+        XCTAssertEqual(device["deviceId"] as? String, "dev-123")
+        XCTAssertEqual(device["clientName"] as? String, "SpokenShelf")
+        XCTAssertEqual(device["manufacturer"] as? String, "Apple")
+        XCTAssertEqual(device["model"] as? String, "iPhone")
         XCTAssertEqual(obj?["mediaPlayer"] as? String, "avfoundation")
         XCTAssertEqual(obj?["forceTranscode"] as? Bool, false)
         let mimes = obj?["supportedMimeTypes"] as? [String] ?? []
@@ -86,7 +90,7 @@ final class StartSessionRequestTests: XCTestCase {
     }
 
     func test_forceTranscode_encodesTrue_andServiceForwardsIt() async throws {
-        let req = StartSessionRequest.ios(deviceId: "dev-123", forceTranscode: true)
+        let req = StartSessionRequest.ios(deviceId: "dev-123", deviceModel: "iPad", forceTranscode: true)
         let data = try JSONEncoder().encode(req)
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         XCTAssertEqual(obj?["forceTranscode"] as? Bool, true)
@@ -97,12 +101,157 @@ final class StartSessionRequestTests: XCTestCase {
         }
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
         let service = LibraryService(client: client)
-        let session = try await service.startPlaybackSession(itemId: "book-1", deviceId: "dev-123", forceTranscode: true)
+        let session = try await service.startPlaybackSession(itemId: "book-1", deviceId: "dev-123", deviceModel: "iPad", forceTranscode: true)
         XCTAssertEqual(session.playMethod, 2)
 
         let body = try XCTUnwrap(OfflineURLProtocol.receivedRequests.last?.capturedBody)
         let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(sent["forceTranscode"] as? Bool, true)
+        XCTAssertEqual((sent["deviceInfo"] as? [String: Any])?["model"] as? String, "iPad")
+    }
+
+    @MainActor
+    func test_liveAndOfflineSessionsCarryExplicitPhonePadAndWatchDeviceModels() async throws {
+        let entry = JournalEntry(
+            seq: 1, itemID: "book-1", position: 60, duration: 600, wallTime: 60_000,
+            listened: 60, sessionID: nil, sessionOpen: false, isFinished: false, synced: false
+        )
+        for expectedModel in ["iPhone", "iPad", "Watch"] {
+            let liveData = try JSONEncoder().encode(StartSessionRequest.ios(deviceId: "dev-123", deviceModel: expectedModel))
+            let liveObj = try XCTUnwrap(JSONSerialization.jsonObject(with: liveData) as? [String: Any])
+            let liveDevice = try XCTUnwrap(liveObj["deviceInfo"] as? [String: Any])
+            XCTAssertEqual(Set(liveDevice.keys), ["deviceId", "clientName", "clientVersion", "manufacturer", "model"])
+            XCTAssertEqual(liveDevice["manufacturer"] as? String, "Apple")
+            XCTAssertEqual(liveDevice["model"] as? String, expectedModel)
+
+            let localPayload = try XCTUnwrap(ProgressJournal.payload(for: [entry], item: nil, deviceID: "dev-123", deviceModel: expectedModel))
+            let localData = try JSONEncoder().encode(localPayload)
+            let localObj = try XCTUnwrap(JSONSerialization.jsonObject(with: localData) as? [String: Any])
+            let localDevice = try XCTUnwrap(localObj["deviceInfo"] as? [String: Any])
+            XCTAssertEqual(Set(localDevice.keys), ["deviceId", "clientName", "clientVersion", "manufacturer", "model"])
+            XCTAssertEqual(localDevice["manufacturer"] as? String, "Apple")
+            XCTAssertEqual(localDevice["model"] as? String, expectedModel)
+        }
+
+        let itemData = Data(#"{"id":"book-1","libraryId":"lib","mediaType":"book","addedAt":0,"media":{"id":"m1","metadata":{"title":"Book","authorName":"Author"},"duration":600}}"#.utf8)
+        let book = try JSONDecoder().decode(ShelfCore.LibraryItem.self, from: itemData)
+
+        nonisolated(unsafe) var liveModels: [String] = []
+        nonisolated(unsafe) var localModels: [String] = []
+        OfflineURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            let body = request.capturedBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if path == "/api/items/book-1/play" {
+                if let model = (body?["deviceInfo"] as? [String: Any])?["model"] as? String {
+                    liveModels.append(model)
+                }
+                return (200, Data(#"{"id":"s-\#(UUID().uuidString)","libraryItemId":"book-1","duration":600,"playMethod":0,"audioTracks":[]}"#.utf8))
+            }
+            if path == "/api/session/local-all" {
+                let sessions = body?["sessions"] as? [[String: Any]] ?? []
+                for session in sessions {
+                    if let model = (session["deviceInfo"] as? [String: Any])?["model"] as? String {
+                        localModels.append(model)
+                    }
+                }
+                let results = sessions.compactMap { ($0["id"] as? String).map { ["id": $0, "success": true] as [String: Any] } }
+                return (200, (try? JSONSerialization.data(withJSONObject: ["results": results])) ?? Data())
+            }
+            if path == "/api/me" || path == "/api/me/progress" {
+                return (200, Data(#"{"id":"u","username":"u","mediaProgress":[]}"#.utf8))
+            }
+            if path.hasPrefix("/api/items/book-1") {
+                return (200, Data(#"{"id":"book-1","libraryId":"lib","mediaType":"book","addedAt":0,"media":{"id":"m1","metadata":{"title":"Book","authorName":"Author"},"duration":600,"chapters":[]}}"#.utf8))
+            }
+            return (200, Data("{}".utf8))
+        }
+
+        func makeTestEnvironment(id: String) throws -> AccountEnvironment {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("env-\(id)-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let suite = "suite-\(id)-\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            let keychain = Keychain(service: "tv.cruzjones.spokenshelf.tests.\(id).\(UUID().uuidString)")
+            try keychain.set("https://offline.example.com", for: Keychain.Key.serverURL)
+            try keychain.set("u", for: Keychain.Key.username)
+            try keychain.set("token-123", for: Keychain.Key.accessToken)
+            return AccountEnvironment(
+                id: id,
+                kind: .live,
+                keychain: keychain,
+                defaults: defaults,
+                settingsDefaults: defaults,
+                databaseURL: root.appendingPathComponent("library.sqlite"),
+                progressDirectory: root.appendingPathComponent("progress", isDirectory: true),
+                downloadsDirectory: root.appendingPathComponent("downloads", isDirectory: true),
+                downloadSessionIdentifier: "tv.cruzjones.spokenshelf.tests.dl.\(id).\(UUID().uuidString)",
+                clientFactory: { config, token in offlineClient(config: config, token: token) },
+                localMedia: nil,
+                coverSession: nil
+            )
+        }
+
+        // 1. Active AppModel on .pad and .phone
+        for (idiom, expected) in [(UIUserInterfaceIdiom.pad, "iPad"), (.phone, "iPhone")] {
+            let env = try makeTestEnvironment(id: "active-\(expected)")
+            let auth = env.auth()
+            await auth.restore()
+            let appModel = AppModel(environment: env, device: AppDevice(idiom: idiom))
+            await appModel.player.load(item: book)
+            appModel.journal.append(itemID: "book-1", position: 45, duration: 600, listened: 45, sessionID: nil, sessionOpen: false, wallTime: 1_000)
+            await appModel.player.uploadOfflineListening()
+            appModel.player.teardown()
+            env.eraseEverything()
+        }
+        XCTAssertEqual(liveModels, ["iPad", "iPhone"])
+        XCTAssertEqual(localModels, ["iPad", "iPhone"])
+
+        // 2. InactiveAccountUpload on .pad
+        let inactiveEnv = try makeTestEnvironment(id: "inactive-pad")
+        let inactiveAuth = inactiveEnv.auth()
+        await inactiveAuth.restore()
+        let inactiveDB = try LibraryDatabase(url: inactiveEnv.databaseURL)
+        ProgressJournal(database: inactiveDB).append(
+            itemID: "book-1", position: 90, duration: 600, listened: 30,
+            sessionID: nil, sessionOpen: false, wallTime: 1_000
+        )
+        let sentInactive = await InactiveAccountUpload.send(inactiveEnv, restored: inactiveAuth, device: AppDevice(idiom: .pad))
+        XCTAssertTrue(sentInactive)
+        XCTAssertEqual(localModels.last, "iPad")
+        inactiveEnv.eraseEverything()
+
+        // 3. Standalone WatchListening ("Watch")
+        let watchDir = FileManager.default.temporaryDirectory.appendingPathComponent("watch-\(UUID().uuidString)", isDirectory: true)
+        let watchKeychain = Keychain(service: "tv.cruzjones.spokenshelf.tests.watchmodel.\(UUID().uuidString)")
+        try watchKeychain.set("https://offline.example.com", for: Keychain.Key.serverURL)
+        try watchKeychain.set("u", for: Keychain.Key.username)
+        try watchKeychain.set("token-123", for: Keychain.Key.accessToken)
+        let watchAuth = AuthStore(
+            keychain: watchKeychain,
+            serverStore: ServerConfigStore(keychain: watchKeychain),
+            clientFactory: { config, token in offlineClient(config: config, token: token) }
+        )
+        await watchAuth.restore()
+        let watchSuite = "watch-suite-\(UUID().uuidString)"
+        let watchListening = WatchListening(
+            auth: watchAuth,
+            directory: watchDir,
+            deviceID: "watch-dev-1",
+            sessionIdentifier: "tv.cruzjones.spokenshelf.tests.watchdl.\(UUID().uuidString)",
+            defaults: UserDefaults(suiteName: watchSuite)!
+        )
+        await watchListening.player.load(item: book)
+        watchListening.player.journal?.append(
+            itemID: "book-1", position: 120, duration: 600, listened: 30,
+            sessionID: nil, sessionOpen: false, wallTime: 1_000
+        )
+        await watchListening.syncListening()
+        watchListening.player.teardown()
+        try? FileManager.default.removeItem(at: watchDir)
+        UserDefaults().removePersistentDomain(forName: watchSuite)
+
+        XCTAssertEqual(liveModels, ["iPad", "iPhone", "Watch"])
+        XCTAssertEqual(localModels, ["iPad", "iPhone", "iPad", "Watch"])
     }
 }
 
@@ -112,7 +261,8 @@ final class PlayerEngineSyncMathTests: XCTestCase {
         let engine = PlayerEngine(
             service: { LibraryService(client: APIClient.default(config: ServerConfig(url: "x", username: "y"), token: nil)) },
             tokenProvider: { nil },
-            deviceID: "test"
+            deviceID: "test",
+            deviceModel: "iPhone"
         )
         let initial = engine.rate
         var observed: [Float] = [initial]
@@ -128,7 +278,8 @@ final class PlayerEngineSyncMathTests: XCTestCase {
         let engine = PlayerEngine(
             service: { LibraryService(client: APIClient.default(config: ServerConfig(url: "x", username: "y"), token: nil)) },
             tokenProvider: { nil },
-            deviceID: "test"
+            deviceID: "test",
+            deviceModel: "iPhone"
         )
         engine.seek(to: -10)
         XCTAssertEqual(engine.currentTime, 0)
@@ -265,7 +416,7 @@ final class PlayerLoadingAndSeekGuardTests: XCTestCase {
             decoder: JSONDecoder(),
             encoder: JSONEncoder()
         )
-        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.smartRewindEnabled = false

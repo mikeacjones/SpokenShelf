@@ -4,7 +4,7 @@ title: SpokenShelf Support
 
 # SpokenShelf Support
 
-SpokenShelf is an iPhone audiobook player for
+SpokenShelf is an iPhone and iPad audiobook player for
 [Audiobookshelf](https://www.audiobookshelf.org/), the self-hosted audiobook
 server. It is an independent app and is not affiliated with the Audiobookshelf
 project.
@@ -16,7 +16,7 @@ Open an issue on the
 (a free GitHub account is needed). Search first: your question may already
 be answered there.
 
-Please include the app version (Settings, About), your iPhone and iOS version,
+Please include the app version (Settings, About), your iPhone or iPad and iOS or iPadOS version,
 and your Audiobookshelf server version. If something went wrong with syncing
 or downloads, Settings can export a diagnostics file; it contains no tokens,
 addresses or user names, and you choose where to send it.

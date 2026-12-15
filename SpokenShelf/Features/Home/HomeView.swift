@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// What to listen to now. Sections in a fixed order, each hidden when
 /// empty: Now, Up Next, Continue, Continue Series, Recently Added; and
@@ -11,48 +12,40 @@ struct HomeView: View {
     @Environment(AuthStore.self) private var auth
     @Environment(SettingsStore.self) private var settings
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var isShowingDownloads = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     /// One section's shelf; nothing when the section is empty.
     @ViewBuilder
     private func shelf(_ section: HomeSection, _ sections: HomeSections) -> some View {
-        switch section {
-        case .downloaded:
-            if !sections.downloaded.isEmpty {
-                Shelf(title: section.label, items: sections.downloaded, id: "downloaded")
-            }
-        case .upNext:
-            if !sections.upNext.isEmpty {
-                UpNextShelf(items: sections.upNext)
-            }
-        case .continueListening:
-            if !sections.continueListening.isEmpty {
-                Shelf(title: section.label, items: sections.continueListening, id: "continue", removal: .continueListening)
-            }
-        case .continueSeries:
-            if !sections.continueSeries.isEmpty {
-                Shelf(title: section.label, items: sections.continueSeries, id: "continueSeries", removal: .continueSeries)
-            }
-        case .recentlyAdded:
-            if !sections.recentlyAdded.isEmpty {
-                Shelf(title: section.label, items: sections.recentlyAdded, id: "recent")
-            }
+        let items = sections.items(for: section)
+        if !items.isEmpty {
+            Shelf(
+                title: section.label,
+                items: items,
+                id: section.shelfID,
+                removal: section.removal,
+                onEdit: section == .upNext ? { model.isEditingUpNext = true } : nil
+            )
         }
     }
 
     var body: some View {
         // Read here so the view depends on what the sections are built from.
         let sections = model.homeSections()
+        let showsList = settings.homeShowsList || typeSize.isAccessibilitySize
+        let margin = Spacing.margin(isRegular: sizeClass == .regular)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Spacing.xl) {
                 if auth.sessionEnded {
-                    SignInAgainNotice()
+                    SignInAgainNotice(maxWidth: showsList ? nil : 640, horizontalPadding: showsList ? 0 : margin)
+                        .homeColumn(centered: showsList, margin: margin)
                 } else if cache.isOffline {
                     // Not "Offline": a server that is down looks the same.
                     Label("Can't reach server: showing downloads and cached library", systemImage: "network.slash")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal)
+                        .padding(.horizontal, showsList ? 0 : margin)
+                        .homeColumn(centered: showsList, margin: margin)
                         .accessibilityIdentifier("home.offline")
                 }
                 ForEach(settings.homeLayout.shown(offline: cache.isOffline)) { section in
@@ -62,12 +55,16 @@ struct HomeView: View {
                     EmptyHome()
                 }
             }
-            .padding(.vertical)
+            .padding(.top, Spacing.l)
+            .padding(.bottom, margin)
         }
         .navigationTitle("Home")
         .toolbar {
             // While books are downloading, and until every one is in.
-            ToolbarItem(placement: .topBarTrailing) { DownloadsIndicator(isShowingList: $isShowingDownloads) }
+            ToolbarItem(placement: .topBarTrailing) {
+                @Bindable var model = model
+                DownloadsIndicator(isShowingList: $model.isShowingDownloads)
+            }
             // Only where it would change something: with shelves on show,
             // and not at the accessibility text sizes, where Home is a
             // list whatever is chosen.
@@ -87,7 +84,6 @@ struct HomeView: View {
                 .accessibilityIdentifier("home.settings")
             }
         }
-        .sheet(isPresented: $isShowingDownloads) { DownloadsSheet().themed() }
         .refreshable { await model.syncNow(full: true) }
         .onAppear { PerfSignpost.endLaunch() }
         .themedScreen()
@@ -105,6 +101,24 @@ enum HomeSection: String, Codable, CaseIterable, Identifiable, Sendable {
         case .continueSeries: "Continue Series"
         case .recentlyAdded: "Recently Added"
         case .downloaded: "Downloaded"
+        }
+    }
+
+    var shelfID: String {
+        switch self {
+        case .upNext: "upNext"
+        case .continueListening: "continue"
+        case .continueSeries: "continueSeries"
+        case .recentlyAdded: "recent"
+        case .downloaded: "downloaded"
+        }
+    }
+
+    var removal: BookMenu.Removal? {
+        switch self {
+        case .continueListening: .continueListening
+        case .continueSeries: .continueSeries
+        case .upNext, .recentlyAdded, .downloaded: nil
         }
     }
 }
@@ -173,6 +187,16 @@ struct HomeSections {
         upNext.isEmpty && continueListening.isEmpty && continueSeries.isEmpty && recentlyAdded.isEmpty && downloaded.isEmpty
     }
 
+    func items(for section: HomeSection) -> [LibraryItem] {
+        switch section {
+        case .upNext: upNext
+        case .continueListening: continueListening
+        case .continueSeries: continueSeries
+        case .recentlyAdded: recentlyAdded
+        case .downloaded: downloaded
+        }
+    }
+
     /// `hidesFinished` keeps finished books out of the sections Home fills
     /// by itself (Recently Added, Downloaded). Up Next is the listener's
     /// own queue and is shown as queued.
@@ -234,20 +258,46 @@ struct HomeSections {
     }
 }
 
+private extension View {
+    /// Centers Home list-mode sections inside a readable 760pt column while
+    /// keeping the outer vertical `ScrollView` full-width for drag scrolling
+    /// and edge-to-edge navigation-bar scroll-edge blur.
+    func homeColumn(centered: Bool, margin: CGFloat) -> some View {
+        frame(maxWidth: centered ? ReadableListWidth.defaultMaxWidth : .infinity, alignment: .leading)
+            .padding(.horizontal, centered ? margin : 0)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
 struct Shelf: View {
     let title: String
     let items: [LibraryItem]
     let id: String
     var removal: BookMenu.Removal?
+    var onEdit: (() -> Void)?
+    var coverWidth: CGFloat?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(SettingsStore.self) private var settings
 
     var body: some View {
+        let showsList = settings.homeShowsList || typeSize.isAccessibilitySize
+        let margin = coverWidth == nil ? Spacing.margin(isRegular: sizeClass == .regular) : 0
         VStack(alignment: .leading, spacing: Spacing.m) {
-            Text(title)
-                .font(.sectionTitle)
-                .themedText()
-                .padding(.horizontal)
-                .accessibilityAddTraits(.isHeader)
-            ShelfBooks(items: items, removal: removal)
+            HStack {
+                Text(title)
+                    .font(.sectionTitle)
+                    .themedText()
+                    .accessibilityAddTraits(.isHeader)
+                if let onEdit {
+                    Spacer()
+                    Button("Edit", action: onEdit)
+                        .accessibilityLabel("Edit \(title)")
+                }
+            }
+            .padding(.horizontal, showsList ? 0 : margin)
+            .homeColumn(centered: showsList, margin: margin)
+            ShelfBooks(items: items, removal: removal, coverWidth: coverWidth)
                 .accessibilityIdentifier("shelf.\(id)")
         }
     }
@@ -261,56 +311,64 @@ struct Shelf: View {
 private struct ShelfBooks: View {
     let items: [LibraryItem]
     let removal: BookMenu.Removal?
+    let coverWidth: CGFloat?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.displayScale) private var displayScale
     @Environment(SettingsStore.self) private var settings
+    @State private var shelfWidth: CGFloat = 0
+
+    private func preloadAhead(after index: Int) {
+        guard coverWidth != nil || shelfWidth > 0 else { return }
+        let width = coverWidth ?? CoverSize.shelf(in: shelfWidth)
+        let ahead = CoverPreloader.ahead(after: index, in: items, count: CoverPreloader.shelfScrollAhead)
+        CoverImageCache.shared.preload(ahead.compactMap { CoverRequest(item: $0, width: width, scale: displayScale) })
+    }
+
+    @ViewBuilder
+    private func cell(for item: LibraryItem) -> some View {
+        if let coverWidth {
+            BookGridCell(item: item).frame(width: coverWidth)
+        } else {
+            BookGridCell(item: item)
+                // Two covers and a good part of a third up to
+                // 860pt, then scaling up to 196pt so every
+                // canvas keeps a trailing cover peeking in.
+                .containerRelativeFrame(.horizontal) { width, _ in CoverSize.shelf(in: width) }
+        }
+    }
 
     var body: some View {
+        let margin = coverWidth == nil ? Spacing.margin(isRegular: sizeClass == .regular) : 0
         if typeSize.isAccessibilitySize || settings.homeShowsList {
             LazyVStack(alignment: .leading, spacing: Spacing.m) {
                 ForEach(items) { item in
                     BookLink(item: item) { BookRow(item: item) }
+                        .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+                        .hoverEffect(.highlight)
                         .bookMenu(item, removal: removal)
                 }
             }
-            .padding(.horizontal)
+            .homeColumn(centered: true, margin: margin)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: Spacing.l) {
-                    ForEach(items) { item in
-                        BookLink(item: item) {
-                            BookGridCell(item: item)
-                                // Two covers and a good part of a third
-                                // across whatever width there is, so the
-                                // shelf always shows there is more.
-                                .containerRelativeFrame(.horizontal) { width, _ in CoverSize.shelf(in: width) }
-                        }
-                        .bookMenu(item, removal: removal)
+                LazyHStack(alignment: .top, spacing: Spacing.l) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        BookLink(item: item) { cell(for: item) }
+                            .bookMenu(item, removal: removal)
+                            .onAppear { preloadAhead(after: index) }
                     }
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, margin)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                if abs(shelfWidth - newWidth) > 0.5 {
+                    shelfWidth = newWidth
+                }
             }
             // Else it draws on under the side rail on iPhone Duo's outer display.
             .clipped()
         }
-    }
-}
-
-private struct UpNextShelf: View {
-    let items: [LibraryItem]
-    @State private var isEditing = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
-            HStack {
-                Text("Up Next").font(.sectionTitle).themedText().accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Edit") { isEditing = true }
-                    .accessibilityLabel("Edit Up Next")
-            }
-            .padding(.horizontal)
-            ShelfBooks(items: items, removal: nil)
-        }
-        .sheet(isPresented: $isEditing) { UpNextEditor().themed() }
     }
 }
 
@@ -319,6 +377,11 @@ struct UpNextEditor: View {
     @Environment(UpNextQueue.self) private var queue
     @Environment(LibraryCache.self) private var cache
     @Environment(\.dismiss) private var dismiss
+
+    static func clearQueue(_ queue: UpNextQueue, dismiss: () -> Void) {
+        queue.removeAll()
+        dismiss()
+    }
 
     var body: some View {
         NavigationStack {
@@ -334,10 +397,14 @@ struct UpNextEditor: View {
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Up Next")
             .navigationBarTitleDisplayMode(.inline)
+            .keepsNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .destructiveAction) {
-                    Button("Clear", role: .destructive) { queue.removeAll() }.disabled(queue.itemIDs.isEmpty)
+                    Button("Clear", role: .destructive) {
+                        Self.clearQueue(queue) { dismiss() }
+                    }
+                    .disabled(queue.itemIDs.isEmpty)
                 }
             }
         }
@@ -357,9 +424,11 @@ private struct EmptyHome: View {
             } else if cache.isOffline {
                 ContentUnavailableView("Can't Reach Your Server", systemImage: "network.slash",
                                        description: Text("Books you download will be here when you're offline."))
+                    .emptyStateBottomOffset()
             } else {
                 ContentUnavailableView("Nothing Here Yet", systemImage: "books.vertical",
                                        description: Text("Books added to your server will appear here."))
+                    .emptyStateBottomOffset()
             }
         }
         .frame(maxWidth: .infinity)

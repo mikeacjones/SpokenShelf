@@ -1,6 +1,7 @@
 import CarPlay
 import ShelfCore
 import UIKit
+import ShelfPhoneCore
 
 /// CarPlay: a tab bar of Continue, Downloaded and Library (series and
 /// authors as shallow drill-downs), and the shared Now Playing template
@@ -32,6 +33,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     nonisolated func templateApplicationScene(_ scene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController) {
         MainActor.assumeIsolated {
             observation?.cancel()
+            observation = nil
             self.interfaceController = nil
             CPNowPlayingTemplate.shared.remove(self)
         }
@@ -190,7 +192,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     private func item(for book: LibraryItem) -> CPListItem {
-        let cover = LibraryService.coverURL(for: book).flatMap { CoverImageCache.shared.cached($0, maxPixel: 200) }
+        let coverURL = CoverURL.url(base: LibraryService.coverURL(for: book), width: 120, scale: 2)
+        let cover = coverURL.flatMap { CoverImageCache.shared.cached($0, maxPixel: 200) }
         let row = CPListItem(text: book.title, detailText: nil, image: cover ?? UIImage(systemName: "book.closed"))
         row.userInfo = book
         show(book, in: row)
@@ -203,7 +206,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
             done()
         }
-        if cover == nil, let url = LibraryService.coverURL(for: book) {
+        if cover == nil, let url = coverURL {
             Task { if let image = await CoverImageCache.shared.load(url, maxPixel: 200) { row.setImage(image) } }
         }
         return row
@@ -293,23 +296,35 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         observation = Task { [weak self] in
             while !Task.isCancelled, let model = AppModel.current {
                 let shown = self?.model, wasLimited = self?.isLimited
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    withObservationTracking {
-                        _ = model.auth.state
-                        _ = model.isReplaced
-                        _ = model.cache.books
-                        _ = model.cache.progress
-                        _ = model.downloads.records.count
-                        _ = model.player.loadedItem?.id
-                        _ = model.player.isPlaying
-                        _ = model.cache.isOffline
-                        _ = model.isPlayerLocked
-                        _ = model.settings.limitLockScreenControls
-                    } onChange: {
-                        continuation.resume()
+                let box = ContinuationBox()
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        box.store(continuation)
+                        guard !Task.isCancelled else {
+                            box.resume()
+                            return
+                        }
+                        withObservationTracking {
+                            _ = model.auth.state
+                            _ = model.isReplaced
+                            _ = model.cache.books
+                            _ = model.cache.progress
+                            _ = model.downloads.records.count
+                            _ = model.player.loadedItem?.id
+                            _ = model.player.isPlaying
+                            _ = model.cache.isOffline
+                            _ = model.isPlayerLocked
+                            _ = model.settings.limitLockScreenControls
+                        } onChange: {
+                            box.resume()
+                        }
                     }
+                } onCancel: {
+                    box.resume()
                 }
+                guard !Task.isCancelled else { break }
                 try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { break }
                 if self?.model !== shown {
                     self?.rebuild()
                 } else {
@@ -318,5 +333,31 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 }
             }
         }
+    }
+}
+
+private final class ContinuationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var resumed = false
+
+    func store(_ continuation: CheckedContinuation<Void, Never>) {
+        let shouldResumeNow: Bool = lock.withLock {
+            if resumed { return true }
+            self.continuation = continuation
+            return false
+        }
+        if shouldResumeNow { continuation.resume() }
+    }
+
+    func resume() {
+        let pending: CheckedContinuation<Void, Never>? = lock.withLock {
+            guard !resumed else { return nil }
+            resumed = true
+            let c = continuation
+            continuation = nil
+            return c
+        }
+        pending?.resume()
     }
 }

@@ -40,6 +40,6 @@ final class LiveSignInUITests: XCTestCase {
             password.typeText(pass)
             app.buttons["login.submit"].tap()
         }
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 30), "signed in and showing the library")
+        XCTAssertTrue(app.element("tab.library").waitForExistence(timeout: 30), "signed in and showing the library")
     }
 }

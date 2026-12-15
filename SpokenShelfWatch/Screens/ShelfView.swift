@@ -1,6 +1,7 @@
 import ShelfCore
 import SwiftUI
 import WatchKit
+import ShelfWatchCore
 
 /// The watch shelf as the phone published it: the phone's current book,
 /// Up Next, then the books in progress.
@@ -440,8 +441,10 @@ struct DeviceLogView: View {
                 Button {
                     isChecking = true
                     Task {
-                        WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
-                        let battery = Int(WKInterfaceDevice.current().batteryLevel * 100)
+                        let device = WKInterfaceDevice.current()
+                        device.isBatteryMonitoringEnabled = true
+                        let battery = Int(device.batteryLevel * 100)
+                        device.isBatteryMonitoringEnabled = false
                         let line = await ServerReachCheck.run(auth: listening.auth)
                         listening.log.record(line + (battery >= 0 ? "; battery \(battery)%" : "") + "; iPhone \(model.link.isPhoneReachable ? "in reach" : "out of reach")")
                         isChecking = false

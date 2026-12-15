@@ -1,5 +1,6 @@
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// How the app runs against the built-in demo library. Entered only by the
 /// `-demo` launch argument or the "Try the demo library" link on the
@@ -17,6 +18,7 @@ extension DemoMode {
         isRequested || UserDefaults.standard.bool(forKey: activeKey)
     }
 
+    #if DEBUG
     /// `-demo-offline`: every request fails as if there were no network
     /// (covers excepted, as if cached), for testing the offline state.
     static var simulatesOffline: Bool { ProcessInfo.processInfo.arguments.contains("-demo-offline") }
@@ -24,6 +26,7 @@ extension DemoMode {
     /// `-demo-keep`: keep the demo's local state from the previous launch
     /// instead of starting from the fixtures.
     static var keepsState: Bool { ProcessInfo.processInfo.arguments.contains("-demo-keep") }
+    #endif
 
     /// Entered from the sign-in screen; persists until sign-out.
     static func setActive(_ active: Bool) {

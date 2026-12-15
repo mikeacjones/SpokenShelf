@@ -1,5 +1,4 @@
-import ShelfCore
-import UIKit
+import Foundation
 
 /// The Home Screen quick actions (long-press the app icon), declared in
 /// Info.plist. Each is one more way to ask for something the app already
@@ -21,11 +20,16 @@ enum QuickAction: String, CaseIterable {
     func perform(on model: AppModel) async {
         await model.launchIfNeeded()
         guard case .signedIn = model.auth.state else { return }
+        performSignedIn(on: model)
+    }
+
+    @MainActor
+    fileprivate func performSignedIn(on model: AppModel) {
         switch self {
         case .resume:
             // The same path as the Resume Listening shortcut and the
             // widget. With nothing to resume the app just opens.
-            try? await model.intentResume()
+            Task { try? await model.intentResume() }
         case .search:
             model.showSearch()
         case .bookmarks:
@@ -44,11 +48,14 @@ enum QuickActionCenter {
 
     /// The system handed over a shortcut item. True when it is one of ours.
     @discardableResult
-    static func receive(type: String, launching: Bool) -> Bool {
+    static func receive(type: String, launching: Bool, model: AppModel? = AppModel.current) -> Bool {
         guard let action = QuickAction(type: type) else { return false }
-        if launching || AppModel.current == nil {
+        if !launching, let model, model.isSignedIn {
+            pending = nil
+            action.performSignedIn(on: model)
+        } else if launching || model == nil {
             pending = action
-        } else if let model = AppModel.current {
+        } else if let model {
             Task { await action.perform(on: model) }
         }
         return true
@@ -66,20 +73,5 @@ enum QuickActionCenter {
         guard let action = pending else { return }
         pending = nil
         await action.perform(on: model)
-    }
-}
-
-/// The phone window's scene delegate, there only to receive quick actions:
-/// SwiftUI's `App` has no equivalent. SwiftUI still owns the window.
-final class WindowSceneDelegate: NSObject, UIWindowSceneDelegate {
-    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
-        if let item = connectionOptions.shortcutItem {
-            QuickActionCenter.receive(type: item.type, launching: true)
-        }
-    }
-
-    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
-                     completionHandler: @escaping (Bool) -> Void) {
-        completionHandler(QuickActionCenter.receive(type: shortcutItem.type, launching: false))
     }
 }

@@ -212,20 +212,6 @@ public struct DownloadPart: Codable, Hashable, Sendable {
         expectedBytes = try c.decodeIfPresent(Int64.self, forKey: .expectedBytes)
         attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
     }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(index, forKey: .index)
-        try c.encode(fileName, forKey: .fileName)
-        try c.encode(startOffset, forKey: .startOffset)
-        try c.encode(duration, forKey: .duration)
-        try c.encodeIfPresent(totalBytes, forKey: .totalBytes)
-        try c.encode(downloadedBytes, forKey: .downloadedBytes)
-        try c.encode(state, forKey: .state)
-        try c.encodeIfPresent(remoteURL, forKey: .remoteURL)
-        try c.encodeIfPresent(expectedBytes, forKey: .expectedBytes)
-        try c.encode(attempts, forKey: .attempts)
-    }
 }
 
 /// A downloaded audio file positioned on the book's timeline.

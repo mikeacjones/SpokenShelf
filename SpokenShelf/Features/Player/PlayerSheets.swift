@@ -1,11 +1,11 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Speed (0.5× to 3.0× in 0.05 steps, plus presets) and voice boost.
 struct SpeedSheet: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(\.dismiss) private var dismiss
-    private let presets: [Float] = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     var body: some View {
         NavigationStack {
@@ -25,14 +25,7 @@ struct SpeedSheet: View {
                                 .accessibilityLabel("Faster")
                         }
                         .buttonStyle(.borderless)
-                        HStack {
-                            ForEach(presets, id: \.self) { preset in
-                                Button(TimeFormat.speed(preset)) { player.setRate(preset) }
-                                    .buttonStyle(.bordered)
-                                    .tint(abs(player.rate - preset) < 0.01 ? nil : Color.secondary)
-                                    .font(.footnote.monospacedDigit())
-                            }
-                        }
+                        SpeedPresetsRow()
                     }
                     .padding(.vertical, Spacing.s)
                 } footer: {
@@ -52,6 +45,26 @@ struct SpeedSheet: View {
 
     private func step(_ direction: Float) {
         player.setRate(player.rate + direction * Float(SettingsStore.speedStep))
+    }
+}
+
+/// The six one-tap speed pills (`0.80×` to `2×`), kept on a single line
+/// inside the 420pt Speed popover.
+struct SpeedPresetsRow: View {
+    @Environment(PlayerEngine.self) private var player
+    static let presets: [Float] = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Self.presets, id: \.self) { preset in
+                Button(TimeFormat.speed(preset)) { player.setRate(preset) }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .tint(abs(player.rate - preset) < 0.01 ? nil : Color.secondary)
+                    .font(.footnote.monospacedDigit())
+            }
+        }
     }
 }
 
@@ -105,7 +118,7 @@ struct SleepTimerSheet: View {
                     .disabled(player.chapters.isEmpty)
                     Button("End of Book") { timer.startEndOfBook(); dismiss() }
                 } footer: {
-                    Text(settings.shakeToExtend ? "Audio fades out over the last 30 seconds. Shake your phone near the end to add more time." : "Audio fades out over the last 30 seconds.")
+                    Text(Self.footerText(supportsShake: timer.supportsShake, shakeToExtend: settings.shakeToExtend))
                 }
             }
             .navigationTitle("Sleep Timer")
@@ -114,20 +127,56 @@ struct SleepTimerSheet: View {
             .onAppear { minutes = settings.sleepTimerMinutes }
         }
     }
+
+    static func footerText(supportsShake: Bool, shakeToExtend: Bool) -> String {
+        supportsShake && shakeToExtend
+            ? "Audio fades out over the last 30 seconds. Shake your phone near the end to add more time."
+            : "Audio fades out over the last 30 seconds."
+    }
 }
 
-struct ChaptersSheet: View {
-    @Environment(PlayerEngine.self) private var player
+/// Shared navigation bar and close-button chrome for the player's inspector
+/// panels (`ChaptersSheet`, `BookmarksSheet`, `PositionHistorySheet`).
+private struct PlayerInspectorSheet<Content: View>: View {
+    let title: String
+    let closeIdentifier: String
+    let onClose: (() -> Void)?
+    @ViewBuilder let content: (_ close: @escaping () -> Void) -> Content
     @Environment(\.dismiss) private var dismiss
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
 
     var body: some View {
         NavigationStack {
+            content(close)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarVisibility(.visible, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(role: .close) { close() }
+                            .accessibilityIdentifier(closeIdentifier)
+                    }
+                }
+        }
+    }
+}
+
+struct ChaptersSheet: View {
+    var keepsOpenOnSelect = false
+    var onClose: (() -> Void)? = nil
+    @Environment(PlayerEngine.self) private var player
+
+    var body: some View {
+        PlayerInspectorSheet(title: "Chapters", closeIdentifier: "chapters.close", onClose: onClose) { close in
             ScrollViewReader { proxy in
                 ThemedList {
                     ForEach(Array(player.chapters.enumerated()), id: \.element.id) { index, chapter in
                         Button {
                             player.seekToChapter(chapter)
-                            dismiss()
+                            if !keepsOpenOnSelect { close() }
                         } label: {
                             HStack {
                                 Text("\(index + 1)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary).frame(minWidth: 28)
@@ -149,9 +198,6 @@ struct ChaptersSheet: View {
                     if let current = player.currentChapter { proxy.scrollTo(current.id, anchor: .center) }
                 }
             }
-            .navigationTitle("Chapters")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }
@@ -161,13 +207,15 @@ struct ChaptersSheet: View {
 /// there (recorded in history); swipe, the context menu or Edit to change
 /// its note or delete it.
 struct BookmarksSheet: View {
+    var keepsOpenOnSelect = false
+    var onClose: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(PlayerEngine.self) private var player
     @Environment(BookmarkStore.self) private var bookmarks
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
 
     var body: some View {
-        NavigationStack {
+        PlayerInspectorSheet(title: "Bookmarks", closeIdentifier: "bookmarks.close", onClose: onClose) { close in
             let entries = player.loadedItem.map { item in
                 bookmarks.bookmarks(for: item.id).map {
                     BookmarkEntry(bookmark: $0, bookTitle: item.title, bookAuthor: item.authorName, libraryID: item.libraryId)
@@ -182,9 +230,18 @@ struct BookmarksSheet: View {
                         Section {
                             Text("No bookmarks in this book yet. Add one to come back to this moment.")
                                 .accessibilityIdentifier("bookmarks.empty")
-                            Button("Add Bookmark", systemImage: "plus") { model.addBookmarkHere() }
-                                .accessibilityIdentifier("bookmarks.addFirst")
+                            Button {
+                                model.addBookmarkHere()
+                            } label: {
+                                Label {
+                                    Text("Add Bookmark").foregroundStyle(theme?.text.color ?? Color.primary)
+                                } icon: {
+                                    Image(systemName: "plus").foregroundStyle(.tint)
+                                }
+                            }
+                            .accessibilityIdentifier("bookmarks.addFirst")
                         }
+                        .listRowBackground(theme?.surface.color ?? Color(.secondarySystemGroupedBackground))
                     }
                     .toolbar {
                         ToolbarItem(placement: .primaryAction) {
@@ -196,16 +253,8 @@ struct BookmarksSheet: View {
                 } else {
                     BookmarkList(groups: [BookmarkGroup(id: "book", title: nil, entries: entries)], onAdd: { model.addBookmarkHere() }) { entry in
                         player.seek(to: entry.bookmark.time, cause: .bookmark)
-                        dismiss()
+                        if !keepsOpenOnSelect { close() }
                     }
-                }
-            }
-            .navigationTitle("Bookmarks")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(role: .close) { dismiss() }
-                        .accessibilityIdentifier("bookmarks.close")
                 }
             }
         }
@@ -214,18 +263,19 @@ struct BookmarksSheet: View {
 
 /// Every jump in this book with its cause and when; tap one to go back.
 struct PositionHistorySheet: View {
+    var keepsOpenOnSelect = false
+    var onClose: (() -> Void)? = nil
     @Environment(PlayerEngine.self) private var player
     @Environment(PositionHistory.self) private var history
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        PlayerInspectorSheet(title: "Position History", closeIdentifier: "history.close", onClose: onClose) { close in
             let _ = history.revision
             let entries = player.loadedItem.map { history.entries(for: $0.id) } ?? []
             List(entries) { entry in
                 Button {
                     player.undo(entry)
-                    dismiss()
+                    if !keepsOpenOnSelect { close() }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Back to \(TimeFormat.clock(entry.from))").font(.body.weight(.medium))
@@ -244,9 +294,6 @@ struct PositionHistorySheet: View {
                                            description: Text("When the position jumps by more than a minute, you can come back to where you were from here."))
                 }
             }
-            .navigationTitle("Position History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }

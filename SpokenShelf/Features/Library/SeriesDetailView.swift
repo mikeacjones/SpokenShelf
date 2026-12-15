@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// A series: what it is and how far through it the listener is, one button
 /// for the obvious next thing, then its books in order with each one's
@@ -72,25 +73,36 @@ struct SeriesDetailView: View {
         if let series = cache.series.first(where: { $0.id == seriesID }) {
             let summary = cache.reading(of: series)
             let books = summary.books
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.l) {
-                    SeriesHeader(name: series.name, books: books, summary: summary)
-                    if !typeSize.isAccessibilitySize { SeriesPrimaryAction(summary: summary) }
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(books.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { Divider().padding(.leading, SeriesBookRow.numeralWidth + Spacing.m) }
-                            BookLink(item: item) {
-                                SeriesBookRow(item: item, sequence: summary.sequences[item.id] ?? "\(index + 1)",
-                                              isNext: summary.next?.id == item.id)
-                            }
-                            .bookMenu(item)
+            DetailScroll { columns, viewport in
+                let header = SeriesHeader(
+                    name: series.name,
+                    books: books,
+                    summary: summary,
+                    centered: !columns.isTwoColumn,
+                    coverFanSize: columns.coverFanTile,
+                    coverFanMaxWidth: columns.isTwoColumn ? columns.leading.width : nil
+                )
+                if columns.isTwoColumn {
+                    DetailSplit(columns: columns, viewport: viewport) {
+                        VStack(alignment: .leading, spacing: Spacing.l) {
+                            header
+                            SeriesPrimaryAction(summary: summary)
                         }
+                    } trailing: {
+                        booksCard(books: books, summary: summary, columns: columns)
                     }
-                    .card(padding: Spacing.m)
+                } else {
+                    VStack(alignment: .leading, spacing: Spacing.l) {
+                        header
+                        if !typeSize.isAccessibilitySize {
+                            SeriesPrimaryAction(summary: summary)
+                                .frame(maxWidth: columns.primaryActionsMaxWidth ?? .infinity)
+                                .frame(maxWidth: .infinity)
+                        }
+                        booksCard(books: books, summary: summary, columns: columns)
+                    }
+                    .detailSingleColumn(columns)
                 }
-                .padding()
-                .frame(maxWidth: 720)
-                .frame(maxWidth: .infinity)
             }
             .themedScreen()
             .navigationTitle(series.name)
@@ -112,6 +124,27 @@ struct SeriesDetailView: View {
             ContentUnavailableView("Series Not Found", systemImage: "square.stack")
         }
     }
+
+    private func booksCard(books: [LibraryItem], summary: SeriesReading, columns: DetailColumns) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(books.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { Divider().padding(.leading, SeriesBookRow.numeralWidth + Spacing.m) }
+                BookLink(item: item) {
+                    SeriesBookRow(
+                        item: item,
+                        sequence: summary.sequences[item.id] ?? "\(index + 1)",
+                        isNext: summary.next?.id == item.id,
+                        coverSize: columns.seriesRowCover,
+                        progressMaxWidth: columns.seriesRowProgressMaxWidth
+                    )
+                }
+                .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+                .hoverEffect(.highlight)
+                .bookMenu(item)
+            }
+        }
+        .card(padding: Spacing.m)
+    }
 }
 
 /// The first covers fanned out, the name, who wrote it, how big it is, and
@@ -120,22 +153,29 @@ private struct SeriesHeader: View {
     let name: String
     let books: [LibraryItem]
     let summary: SeriesReading
+    let centered: Bool
+    let coverFanSize: CGFloat
+    var coverFanMaxWidth: CGFloat? = nil
 
     var body: some View {
-        VStack(spacing: Spacing.m) {
-            CoverFan(items: Array(books.prefix(4)))
+        let stackAlignment: HorizontalAlignment = centered ? .center : .leading
+        let textAlignment: TextAlignment = centered ? .center : .leading
+        VStack(alignment: stackAlignment, spacing: Spacing.m) {
+            CoverFan(items: Array(books.prefix(4)), size: coverFanSize, maxWidth: coverFanMaxWidth)
                 .padding(.vertical, Spacing.s)
             Text(name)
                 .font(.title2.weight(.bold))
-                .multilineTextAlignment(.center)
+                .multilineTextAlignment(textAlignment)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: Spacing.xs) {
+            VStack(alignment: stackAlignment, spacing: Spacing.xs) {
                 if let author = summary.author {
                     Text(author).font(.subheadline)
+                        .multilineTextAlignment(textAlignment)
                 }
                 Text(summary.facts).font(.footnote).foregroundStyle(.secondary)
+                    .multilineTextAlignment(textAlignment)
             }
-            VStack(spacing: Spacing.xs + 2) {
+            VStack(alignment: stackAlignment, spacing: Spacing.xs + 2) {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.secondary.opacity(0.25))
@@ -157,7 +197,7 @@ private struct SeriesHeader: View {
             .accessibilityValue(summary.progressLine)
             .accessibilityIdentifier("series.progress")
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
         .themedText()
     }
 }
@@ -165,20 +205,29 @@ private struct SeriesHeader: View {
 /// Up to four covers overlapping left to right, the first on top.
 private struct CoverFan: View {
     let items: [LibraryItem]
-    private let size: CGFloat = 104
-    private let step: CGFloat = 58
+    let size: CGFloat
+    var maxWidth: CGFloat? = nil
+    private let baseStep: CGFloat = 58
+
+    private var step: CGFloat {
+        guard items.count > 1, let maxWidth, size + CGFloat(items.count - 1) * baseStep > maxWidth else {
+            return baseStep
+        }
+        return max(24, ((maxWidth - size) / CGFloat(items.count - 1)).rounded(.down))
+    }
 
     var body: some View {
+        let resolvedStep = step
         ZStack(alignment: .leading) {
             ForEach(Array(items.enumerated().reversed()), id: \.element.id) { index, item in
                 CoverImage(url: LibraryService.coverURL(for: item), title: item.title, cornerRadius: Radius.cover)
                     .frame(width: size, height: size)
                     .scaleEffect(1 - CGFloat(index) * 0.06, anchor: .center)
-                    .offset(x: CGFloat(index) * step)
+                    .offset(x: CGFloat(index) * resolvedStep)
                     .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
             }
         }
-        .frame(width: size + CGFloat(max(items.count - 1, 0)) * step, height: size, alignment: .leading)
+        .frame(width: size + CGFloat(max(items.count - 1, 0)) * resolvedStep, height: size, alignment: .leading)
         // One image with the titles as its description: the covers show
         // text, and hidden text is text VoiceOver users never get.
         .accessibilityElement(children: .ignore)
@@ -258,9 +307,10 @@ private struct SeriesBookRow: View {
     let item: LibraryItem
     let sequence: String
     let isNext: Bool
+    let coverSize: CGFloat
+    let progressMaxWidth: CGFloat
 
     static let numeralWidth: CGFloat = 34
-    private static let coverSize: CGFloat = 72
 
     @Environment(AppModel.self) private var model
     @Environment(\.listeningTime) private var time
@@ -282,7 +332,7 @@ private struct SeriesBookRow: View {
                 .frame(width: Self.numeralWidth, alignment: .center)
             CoverImage(url: LibraryService.coverURL(for: item), title: item.title, cornerRadius: Radius.cover,
                        dimmed: cache.isOffline && !downloaded)
-                .frame(width: Self.coverSize, height: Self.coverSize)
+                .frame(width: coverSize, height: coverSize)
                 .opacity(finished ? 0.6 : 1)
                 .overlay(alignment: .bottomTrailing) {
                     if finished {
@@ -300,7 +350,7 @@ private struct SeriesBookRow: View {
                     .lineLimit(2)
                 if started, let progress {
                     ProgressView(value: progress.effectiveProgress)
-                        .frame(maxWidth: 160)
+                        .frame(maxWidth: progressMaxWidth)
                         .accessibilityHidden(true)
                 }
                 HStack(spacing: Spacing.s) {

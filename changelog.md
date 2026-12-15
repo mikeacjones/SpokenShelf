@@ -6,6 +6,16 @@ title: SpokenShelf Changelog
 
 All notable user-facing changes to SpokenShelf.
 
+## 1.3.0 — 15 December 2026
+
+- **iPad support:** SpokenShelf now runs natively on iPad in portrait and landscape, with wide layouts across Home, Library (including Series, Authors, and Lists), Book and Series pages, and the audio player.
+- **Wide-canvas audio player:** In landscape, cover art sits beside playback controls while Chapters, Bookmarks, and Position History open in a trailing side panel that stays open as you browse; Speed and Sleep Timer open in anchored popovers.
+- **Multitasking:** Works in Split View, Slide Over, and resizable windows, adapting cleanly between wide and compact sizes.
+- **Keyboard shortcuts & Menu Bar:** Control playback, switch tabs, open the player and side panels, change speed, set a sleep timer, and add bookmarks from a hardware keyboard or the iPadOS Menu Bar, with pointer hover effects across controls and covers.
+- **Large and extra-large Home Screen widgets:** See the current book and chapter, control playback, and jump straight to books in Up Next, Continue Listening, or upcoming chapters.
+- **Settings & modals:** Sign In, Settings, Downloads, Genres and Tags, and lists adapt to wide screens with centred sheets and toolbar popovers, hiding iPhone-only Apple Watch, CarPlay, and Shake to Extend options on iPad.
+- **Smaller and lighter:** A smaller app install that uses less memory and processing while you browse and listen. Literata, Atkinson Hyperlegible Next, Manrope, JetBrains Mono, and Iosevka Term are now On-Demand Resources that download the first time you choose them in Appearance.
+
 ## 1.2.3 — 6 December 2026
 
 - **Sign-in & server setup:**

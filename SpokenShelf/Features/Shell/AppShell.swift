@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Three tabs and nothing else in the bar; the mini player is the system
 /// bottom accessory; the player is a full-screen cover zooming from the
@@ -37,6 +38,7 @@ struct AppShell: View {
             }
             .accessibilityIdentifier("tab.search")
         }
+        .tabViewStyle(.tabBarOnly)
         .tabBarMinimizeBehavior(.onScrollDown)
         // Always attached, toggled with isEnabled: rendering the accessory
         // conditionally is reported to crash or lose its identity.
@@ -44,12 +46,25 @@ struct AppShell: View {
             MiniPlayer(transition: playerTransition)
         }
         .fullScreenCover(isPresented: $model.isPlayerPresented) {
-            PlayerView()
+            PlayerView(presentation: model.playerPresentation)
                 .themed()
                 .modifier(ZoomTransition(enabled: !reduceMotion, namespace: playerTransition))
         }
         .sheet(isPresented: $model.isSettingsPresented) {
             SettingsView()
+                .presentationSizing(.form)
+                .themed()
+        }
+        .sheet(isPresented: $model.isSigningInAgain) {
+            SignInAgainSheet()
+                .presentationSizing(.form)
+                .themed()
+        }
+        .sheet(isPresented: $model.isEditingUpNext) {
+            UpNextEditor()
+                .presentationSizing(.form)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
                 .themed()
         }
         .alert(WatchStorageOnPhone.installTitle, isPresented: $model.isExplainingWatchInstall) {
@@ -59,21 +74,24 @@ struct AppShell: View {
         }
         .sheet(item: $model.fixingMatch) { item in
             FixMatchSheet(item: item)
+                .presentationSizing(.page)
                 .themed()
         }
         .sheet(item: $model.editingTags) { item in
             EditTagsSheet(item: item)
+                .presentationSizing(.form)
                 .themed()
         }
         .sheet(item: $model.addingToList) { item in
             AddToListSheet(item: item)
-                // Full height: at half height the library's titles show
+                // Full height in compact: at half height the library's titles show
                 // above the sheet, visible but out of reach of VoiceOver,
                 // which the accessibility audit rightly objects to.
+                .presentationSizing(.form)
                 .presentationDragIndicator(.visible)
                 .themed()
         }
-        .overlay(alignment: .top) { ToastView() }
+        .overlay(alignment: .top) { ToastView().frame(maxWidth: 520) }
     }
 }
 

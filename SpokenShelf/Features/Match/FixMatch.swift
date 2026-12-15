@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// "Fix Match…" in a book's menus: for an account that may change books
 /// on the server.
@@ -92,6 +93,7 @@ struct FixMatchSheet: View {
             .onSubmit { runSearch() }
             .navigationTitle("Fix Match")
             .navigationBarTitleDisplayMode(.inline)
+            .keepsNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
@@ -337,18 +339,5 @@ private struct FieldLabel: View {
 
     private func shown(_ value: String) -> String {
         field.kind == .description ? value.htmlStripped : value
-    }
-}
-
-extension View {
-    /// Keeps a sheet's buttons, such as Apply or Done, in sight while its
-    /// list scrolls: on iPhone Duo the system otherwise hides the
-    /// navigation bar until it is scrolled back.
-    @ViewBuilder func keepsNavigationBar() -> some View {
-        if #available(iOS 27, *) {
-            toolbarMinimizationBehavior(.never, for: .navigationBar)
-        } else {
-            self
-        }
     }
 }

@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// The Library's lists: the listener's playlists, then the library's
 /// collections.
@@ -14,6 +15,7 @@ struct ListsOverview: View {
         if all.isEmpty {
             ContentUnavailableView("No Lists", systemImage: "rectangle.stack",
                                    description: Text("To make a playlist, touch and hold a book and choose Add to Playlist. Collections made on the server appear here too."))
+                .emptyStateBottomOffset()
                 .accessibilityIdentifier("library.collections")
         } else {
             List {
@@ -25,6 +27,7 @@ struct ListsOverview: View {
                 }
             }
             .listStyle(.plain)
+            .readableListWidth()
             .accessibilityIdentifier("library.collections")
         }
     }
@@ -33,19 +36,24 @@ struct ListsOverview: View {
 private struct ListRow: View {
     let list: BookList
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        let isRegular = sizeClass == .regular
         NavigationLink(value: Route.collection(list.id)) {
-            HStack(spacing: Spacing.l) {
+            HStack(spacing: isRegular ? 20 : Spacing.l) {
                 CoverStack(items: list.bookIDs.prefix(3).compactMap { model.knownBook(id: $0) })
-                    .frame(width: 72, height: 64)
-                VStack(alignment: .leading) {
-                    Text(list.name).font(.body.weight(.medium)).lineLimit(3)
+                VStack(alignment: .leading, spacing: isRegular ? 4 : nil) {
+                    Text(list.name)
+                        .font(isRegular ? .title3.weight(.medium) : .body.weight(.medium))
+                        .lineLimit(3)
                     Text(list.bookIDs.count == 1 ? "1 book" : "\(list.bookIDs.count) books")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(isRegular ? .callout : .subheadline)
+                        .foregroundStyle(.secondary)
                     ListStateLine(list: list)
                 }
             }
+            .padding(.vertical, isRegular ? 6 : 0)
             .themedText()
             .accessibilityElement(children: .combine)
         }
@@ -58,12 +66,14 @@ private struct ListRow: View {
 /// Never an alert: it is a state, shown where the list is.
 private struct ListStateLine: View {
     let list: BookList
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        let font: Font = sizeClass == .regular ? .subheadline : .footnote
         switch list.state.shown {
         case .saved, .sending, .catchingUp, .deleting: EmptyView()
-        case .waiting: Label("Waiting to sync", systemImage: "arrow.triangle.2.circlepath").font(.footnote).foregroundStyle(.secondary)
-        case .refused: Label("Not saved to the server", systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
+        case .waiting: Label("Waiting to sync", systemImage: "arrow.triangle.2.circlepath").font(font).foregroundStyle(.secondary)
+        case .refused: Label("Not saved to the server", systemImage: "exclamationmark.triangle").font(font).foregroundStyle(.secondary)
         }
     }
 }
@@ -76,17 +86,24 @@ struct BookListView: View {
     @Environment(AppModel.self) private var model
     @Environment(BookLists.self) private var lists
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var renaming = false
     @State private var name = ""
     @State private var confirmingDelete = false
     @State private var removingLast: String?
     @State private var explainingState = false
 
+    static func playButtonMaxWidth(isRegular: Bool, isAccessibilitySize: Bool) -> CGFloat {
+        isRegular && !isAccessibilitySize ? 320 : .infinity
+    }
+
     var body: some View {
         if let list = lists.list(id: listID) {
             content(list)
         } else {
             ContentUnavailableView("List Not Found", systemImage: "rectangle.stack", description: Text("It may have been deleted."))
+                .emptyStateBottomOffset()
         }
     }
 
@@ -100,8 +117,25 @@ struct BookListView: View {
                     if list.state.shown != .saved {
                         Button { explainingState = true } label: { ListStateLine(list: list) }
                             .buttonStyle(.plain)
+                            .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+                            .hoverEffect(.highlight)
                             .accessibilityHint("Explains, and offers to try again or delete")
                             .accessibilityIdentifier("list.state")
+                            .confirmationDialog(
+                                list.state.shown == .refused ? "Not Saved to the Server" : "Waiting to Sync",
+                                isPresented: $explainingState,
+                                titleVisibility: .visible
+                            ) {
+                                if list.state.shown == .refused { Button("Try Again") { lists.retry(list) } }
+                                Button("Delete \(noun)", role: .destructive) {
+                                    lists.delete(list)
+                                    dismiss()
+                                }
+                            } message: {
+                                Text(list.state.shown == .refused
+                                     ? "The server would not take this \(noun.lowercased()), so it exists only on this device."
+                                     : "This \(noun.lowercased()) is on this device and will be saved to the server when it can be reached.")
+                            }
                     }
                     Button {
                         model.play(list: list)
@@ -111,9 +145,11 @@ struct BookListView: View {
                     // The same filled button as a book's Play: readable
                     // on the accent in every theme.
                     .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: Self.playButtonMaxWidth(isRegular: sizeClass == .regular, isAccessibilitySize: typeSize.isAccessibilitySize), alignment: .leading)
                     .disabled(books.isEmpty)
                     .accessibilityIdentifier("list.play")
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .listRowSeparator(.hidden)
                 .themedPlainRows()
             }
@@ -125,6 +161,22 @@ struct BookListView: View {
                         // list's rows: without it they are the system's
                         // own, black in a dark theme that is not.
                         .themedPlainRows()
+                        .confirmationDialog(
+                            "Remove the last book?",
+                            isPresented: Binding(
+                                get: { removingLast == item.id },
+                                set: { if !$0, removingLast == item.id { removingLast = nil } }
+                            ),
+                            titleVisibility: .visible
+                        ) {
+                            Button("Remove and Delete \(noun)", role: .destructive) {
+                                // Every book was asked to go, so the list goes.
+                                if removingLast == item.id, let current = lists.list(id: list.id) { lists.delete(current) }
+                                dismiss()
+                            }
+                        } message: {
+                            Text("A \(noun.lowercased()) with no books is deleted.")
+                        }
                 }
                 .onMove(perform: editable ? { source, destination in
                     var shown = books.map(\.id)
@@ -139,6 +191,7 @@ struct BookListView: View {
             }
         }
         .listStyle(.plain)
+        .readableListWidth()
         .themedScreen()
         .navigationTitle(list.name)
         .accessibilityIdentifier("list.page")
@@ -170,41 +223,20 @@ struct BookListView: View {
                 }
                 .accessibilityLabel("More")
                 .accessibilityIdentifier("list.more")
+                .confirmationDialog("Delete “\(list.name)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                    Button("Delete \(noun)", role: .destructive) {
+                        lists.delete(list)
+                        dismiss()
+                    }
+                } message: {
+                    Text(list.kind == .playlist ? "The books stay in your library." : "It is deleted for everyone on the server. The books stay in the library.")
+                }
             }
         }
         .alert("Rename \(noun)", isPresented: $renaming) {
             TextField("Name", text: $name)
             Button("Save") { lists.rename(list, to: name) }
             Button("Cancel", role: .cancel) {}
-        }
-        .confirmationDialog("Delete “\(list.name)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete \(noun)", role: .destructive) {
-                lists.delete(list)
-                dismiss()
-            }
-        } message: {
-            Text(list.kind == .playlist ? "The books stay in your library." : "It is deleted for everyone on the server. The books stay in the library.")
-        }
-        .confirmationDialog("Remove the last book?", isPresented: Binding(get: { removingLast != nil }, set: { if !$0 { removingLast = nil } }),
-                            titleVisibility: .visible) {
-            Button("Remove and Delete \(noun)", role: .destructive) {
-                // Every book was asked to go, so the list goes.
-                if removingLast != nil, let current = lists.list(id: list.id) { lists.delete(current) }
-                dismiss()
-            }
-        } message: {
-            Text("A \(noun.lowercased()) with no books is deleted.")
-        }
-        .confirmationDialog(list.state.shown == .refused ? "Not Saved to the Server" : "Waiting to Sync", isPresented: $explainingState, titleVisibility: .visible) {
-            if list.state.shown == .refused { Button("Try Again") { lists.retry(list) } }
-            Button("Delete \(noun)", role: .destructive) {
-                lists.delete(list)
-                dismiss()
-            }
-        } message: {
-            Text(list.state.shown == .refused
-                 ? "The server would not take this \(noun.lowercased()), so it exists only on this device."
-                 : "This \(noun.lowercased()) is on this device and will be saved to the server when it can be reached.")
         }
     }
 
@@ -256,6 +288,7 @@ struct AddToListSheet: View {
             }
             .navigationTitle("Add to Playlist")
             .navigationBarTitleDisplayMode(.inline)
+            .keepsNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }.accessibilityIdentifier("addToList.close")

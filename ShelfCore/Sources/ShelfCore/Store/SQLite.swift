@@ -2,47 +2,47 @@ import Foundation
 import SQLite3
 
 /// A value bound to, or read from, an SQLite statement.
-enum SQLValue: Sendable, Equatable {
+package enum SQLValue: Sendable, Equatable {
     case null
     case int(Int64)
     case double(Double)
     case text(String)
     case blob(Data)
 
-    init(_ value: String?) { self = value.map(SQLValue.text) ?? .null }
-    init(_ value: Int64?) { self = value.map(SQLValue.int) ?? .null }
-    init(_ value: Int?) { self = value.map { .int(Int64($0)) } ?? .null }
-    init(_ value: Double?) { self = value.map(SQLValue.double) ?? .null }
-    init(_ value: Bool?) { self = value.map { .int($0 ? 1 : 0) } ?? .null }
+    package init(_ value: String?) { self = value.map(SQLValue.text) ?? .null }
+    package init(_ value: Int64?) { self = value.map(SQLValue.int) ?? .null }
+    package init(_ value: Int?) { self = value.map { .int(Int64($0)) } ?? .null }
+    package init(_ value: Double?) { self = value.map(SQLValue.double) ?? .null }
+    package init(_ value: Bool?) { self = value.map { .int($0 ? 1 : 0) } ?? .null }
 }
 
-struct SQLiteError: Error, CustomStringConvertible {
-    let code: Int32
-    let message: String
-var description: String { "SQLite error \(code): \(message)" }
+package struct SQLiteError: Error, CustomStringConvertible {
+    package let code: Int32
+    package let message: String
+    package var description: String { "SQLite error \(code): \(message)" }
 }
 
 /// One row of a query result, valid only inside the row closure.
-struct SQLRow {
+package struct SQLRow {
     fileprivate let statement: OpaquePointer
 
-    func isNull(_ column: Int32) -> Bool { sqlite3_column_type(statement, column) == SQLITE_NULL }
+    package func isNull(_ column: Int32) -> Bool { sqlite3_column_type(statement, column) == SQLITE_NULL }
 
-    func int(_ column: Int32) -> Int64 { sqlite3_column_int64(statement, column) }
-    func double(_ column: Int32) -> Double { sqlite3_column_double(statement, column) }
-    func bool(_ column: Int32) -> Bool { sqlite3_column_int64(statement, column) != 0 }
+    package func int(_ column: Int32) -> Int64 { sqlite3_column_int64(statement, column) }
+    package func double(_ column: Int32) -> Double { sqlite3_column_double(statement, column) }
+    package func bool(_ column: Int32) -> Bool { sqlite3_column_int64(statement, column) != 0 }
 
-    func text(_ column: Int32) -> String {
+    package func text(_ column: Int32) -> String {
         guard let pointer = sqlite3_column_text(statement, column) else { return "" }
         return String(cString: pointer)
     }
 
-    func optionalText(_ column: Int32) -> String? { isNull(column) ? nil : text(column) }
-    func optionalInt(_ column: Int32) -> Int64? { isNull(column) ? nil : int(column) }
-    func optionalDouble(_ column: Int32) -> Double? { isNull(column) ? nil : double(column) }
-    func optionalBool(_ column: Int32) -> Bool? { isNull(column) ? nil : bool(column) }
+    package func optionalText(_ column: Int32) -> String? { isNull(column) ? nil : text(column) }
+    package func optionalInt(_ column: Int32) -> Int64? { isNull(column) ? nil : int(column) }
+    package func optionalDouble(_ column: Int32) -> Double? { isNull(column) ? nil : double(column) }
+    package func optionalBool(_ column: Int32) -> Bool? { isNull(column) ? nil : bool(column) }
 
-    func blob(_ column: Int32) -> Data? {
+    package func blob(_ column: Int32) -> Data? {
         guard !isNull(column), let bytes = sqlite3_column_blob(statement, column) else { return nil }
         return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, column)))
     }
@@ -52,14 +52,14 @@ struct SQLRow {
 /// a lock, so a connection can be shared between threads; use one
 /// connection for reads on the main actor and another for background
 /// writes, and WAL mode lets them run side by side.
-final class SQLiteConnection: @unchecked Sendable {
+package final class SQLiteConnection: @unchecked Sendable {
     private var handle: OpaquePointer?
     private let lock = NSRecursiveLock()
 
     /// `SQLITE_TRANSIENT`: SQLite copies bound text and blobs.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(path: String) throws {
+    package init(path: String) throws {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let status = sqlite3_open_v2(path, &handle, flags, nil)
         guard status == SQLITE_OK else {
@@ -78,7 +78,7 @@ final class SQLiteConnection: @unchecked Sendable {
         sqlite3_close_v2(handle)
     }
 
-    func execute(_ sql: String) throws {
+    package func execute(_ sql: String) throws {
         try withLock {
             var error: UnsafeMutablePointer<CChar>?
             let status = sqlite3_exec(handle, sql, nil, nil, &error)
@@ -90,7 +90,7 @@ final class SQLiteConnection: @unchecked Sendable {
         }
     }
 
-    func run(_ sql: String, _ bindings: [SQLValue] = []) throws {
+    package func run(_ sql: String, _ bindings: [SQLValue] = []) throws {
         try withLock {
             let statement = try prepare(sql)
             defer { sqlite3_finalize(statement) }
@@ -102,7 +102,7 @@ final class SQLiteConnection: @unchecked Sendable {
 
     /// Runs one statement for each set of bindings, reusing the prepared
     /// statement. Wrap in `transaction` for speed.
-    func runMany(_ sql: String, _ rows: [[SQLValue]]) throws {
+    package func runMany(_ sql: String, _ rows: [[SQLValue]]) throws {
         try withLock {
             let statement = try prepare(sql)
             defer { sqlite3_finalize(statement) }
@@ -116,7 +116,7 @@ final class SQLiteConnection: @unchecked Sendable {
         }
     }
 
-    func query<T>(_ sql: String, _ bindings: [SQLValue] = [], _ map: (SQLRow) throws -> T) throws -> [T] {
+    package func query<T>(_ sql: String, _ bindings: [SQLValue] = [], _ map: (SQLRow) throws -> T) throws -> [T] {
         try withLock {
             let statement = try prepare(sql)
             defer { sqlite3_finalize(statement) }
@@ -132,10 +132,10 @@ final class SQLiteConnection: @unchecked Sendable {
         }
     }
 
-    var lastInsertRowID: Int64 { withLock { sqlite3_last_insert_rowid(handle) } }
+    package var lastInsertRowID: Int64 { withLock { sqlite3_last_insert_rowid(handle) } }
 
     /// Runs `body` in an immediate transaction, rolling back if it throws.
-    func transaction<T>(_ body: () throws -> T) throws -> T {
+    package func transaction<T>(_ body: () throws -> T) throws -> T {
         try withLock {
             try execute("BEGIN IMMEDIATE")
             do {

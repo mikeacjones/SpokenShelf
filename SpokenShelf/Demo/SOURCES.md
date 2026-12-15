@@ -11,7 +11,7 @@ item's licence as <http://creativecommons.org/licenses/publicdomain/>.
 
 | Bundled file | Source | Reader as credited | Licence |
 | --- | --- | --- | --- |
-| `Fixtures/Audio/demo-audio-pride-and-prejudice.m4a` | *Pride and Prejudice* by Jane Austen, section 1 "Chapters 1-3", first ~225 s. <https://archive.org/details/pride_and_prejudice_librivox> (file `prideandprejudice_01-03_austen_64kb.mp3`) | Chris Goringe | Public domain |
+| `Fixtures/Audio/demo-audio-pride-and-prejudice.m4a` | *Pride and Prejudice* by Jane Austen, section 1 "Chapters 1-3", first ~120 s. <https://archive.org/details/pride_and_prejudice_librivox> (file `prideandprejudice_01-03_austen_64kb.mp3`) | Chris Goringe | Public domain |
 
 The clip was cut and re-encoded (mono HE-AAC, 16 kbps) by
 `scripts/demo/make_audio.sh`, which downloads a byte range of the 64 kbps MP3

@@ -1,12 +1,14 @@
 import ShelfCore
 import SwiftUI
 import TipKit
+import ShelfPhoneCore
 
 @main
 struct SpokenShelfApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var accounts = SpokenShelfApp.launch.accounts
     @State private var model: AppModel? = SpokenShelfApp.launch.model
+    @State private var keyboardInput = KeyboardInputMonitor()
 
     /// What the app starts with, built exactly once. SwiftUI may create
     /// this struct more than once, and building the model in its `init`
@@ -44,35 +46,40 @@ struct SpokenShelfApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if let model {
-                RootView(model: model, onEnterDemo: enterDemo, onLeaveDemo: leaveDemo)
-                    .id(ObjectIdentifier(model))
-                    .environment(accounts)
-                    .environment(\.accountActions, AccountActions(switchTo: switchAccount, add: addAccount, remove: removeAccount))
-                    .onChange(of: model.accountLabel, initial: true) { _, label in
-                        guard let label, !model.isDemo else { return }
-                        let id = model.environment.id
-                        // Signed in to a server and user that are already
-                        // saved: go to that account, with its downloads and
-                        // places, and drop this second copy of it.
-                        if let identity = model.accountIdentity, let twin = accounts.twin(of: id, identity: identity) {
-                            // A slot that was another account before (it
-                            // has a name) keeps its row and its downloads:
-                            // it is only signed out again. Removing an
-                            // account is something the listener is asked
-                            // about, never a side effect of signing in.
-                            let wasAnAccount = accounts.saved.first { $0.id == id }?.label.isEmpty == false
-                            if wasAnAccount { model.signOut() }
-                            switchAccount(twin.id)
-                            if !wasAnAccount { accounts.remove(id) }
-                            self.model?.showToast("Already signed in: switched to that account")
-                            return
+            PrimaryWindowGate {
+                if let model {
+                    RootView(model: model, onEnterDemo: enterDemo, onLeaveDemo: leaveDemo)
+                        .id(ObjectIdentifier(model))
+                        .environment(accounts)
+                        .environment(\.accountActions, AccountActions(switchTo: switchAccount, add: addAccount, remove: removeAccount))
+                        .onChange(of: model.accountLabel, initial: true) { _, label in
+                            guard let label, !model.isDemo else { return }
+                            let id = model.environment.id
+                            // Signed in to a server and user that are already
+                            // saved: go to that account, with its downloads and
+                            // places, and drop this second copy of it.
+                            if let identity = model.accountIdentity, let twin = accounts.twin(of: id, identity: identity) {
+                                // A slot that was another account before (it
+                                // has a name) keeps its row and its downloads:
+                                // it is only signed out again. Removing an
+                                // account is something the listener is asked
+                                // about, never a side effect of signing in.
+                                let wasAnAccount = accounts.saved.first { $0.id == id }?.label.isEmpty == false
+                                if wasAnAccount { model.signOut() }
+                                switchAccount(twin.id)
+                                if !wasAnAccount { accounts.remove(id) }
+                                self.model?.showToast("Already signed in: switched to that account")
+                                return
+                            }
+                            accounts.setLabel(label, identity: model.accountIdentity, for: id)
                         }
-                        accounts.setLabel(label, identity: model.accountIdentity, for: id)
-                    }
-            } else {
-                Text("Running unit tests")
+                } else {
+                    Text("Running unit tests")
+                }
             }
+        }
+        .commands {
+            SpokenShelfCommands(model: model, inputMonitor: keyboardInput)
         }
     }
 

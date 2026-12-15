@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -105,6 +107,30 @@ final class DiagnosticsExportTests: XCTestCase {
         XCTAssertFalse(text.contains("q.w.e"))
         XCTAssertFalse(text.contains("eyJa"))
     }
+
+    func test_headerReportsSystemNameVersionAndDeviceModel() {
+        let model = AppModel(isDemo: true)
+        addTeardownBlock { model.player.teardown() }
+
+        let padLines = DiagnosticsExport.text(
+            model: model,
+            systemName: "iPadOS",
+            systemVersion: "26.1",
+            deviceModel: "iPad"
+        ).components(separatedBy: "\n")
+        XCTAssertEqual(padLines[2], "iPadOS: 26.1 (iPad)")
+
+        let phoneLines = DiagnosticsExport.text(
+            model: model,
+            systemName: "iOS",
+            systemVersion: "27.2",
+            deviceModel: "iPhone"
+        ).components(separatedBy: "\n")
+        XCTAssertEqual(phoneLines[2], "iOS: 27.2 (iPhone)")
+
+        let defaultLines = DiagnosticsExport.text(model: model).components(separatedBy: "\n")
+        XCTAssertNotNil(defaultLines[2].range(of: #"^(iOS|iPadOS): .+ \((iPhone|iPad)\)$"#, options: .regularExpression))
+    }
 }
 
 @MainActor
@@ -158,9 +184,17 @@ final class SystemSearchTests: XCTestCase {
     actor RecordingIndex: BookIndexing {
         private(set) var calls: [String] = []
         private(set) var indexed: [IndexedBook] = []
-        func replace(with books: [IndexedBook]) async {
-            calls.append("replace \(books.count)")
-            indexed = books
+        func update(indexing books: [IndexedBook], removing ids: [String]) async {
+            calls.append("+\(books.count) -\(ids.count)")
+            let removed = Set(ids)
+            indexed.removeAll { removed.contains($0.id) }
+            for book in books {
+                if let existing = indexed.firstIndex(where: { $0.id == book.id }) {
+                    indexed[existing] = book
+                } else {
+                    indexed.append(book)
+                }
+            }
         }
         func removeAll() async {
             calls.append("removeAll")
@@ -193,7 +227,7 @@ final class SystemSearchTests: XCTestCase {
     }
 
     func test_turningItOnIndexesAndOffRemovesEverything() async throws {
-        let (search, index, _) = make()
+        let (search, index, defaults) = make()
         let books = [try book("a", "Emma"), try book("b", "Persuasion")]
         search.setEnabled(true, books: books)
         await search.pending?.value
@@ -201,21 +235,28 @@ final class SystemSearchTests: XCTestCase {
         XCTAssertEqual(indexed.map(\.title), ["Emma", "Persuasion"])
         XCTAssertEqual(indexed.first?.author, "An Author")
 
-        // The same library again is not indexed again; a changed one is.
+        // The same library again is not indexed again; a changed one indexes only the delta.
         search.update(books: books)
         await search.pending?.value
         search.update(books: [books[0]])
         await search.pending?.value
         var calls = await index.calls
-        XCTAssertEqual(calls, ["replace 2", "replace 1"])
+        XCTAssertEqual(calls, ["+2 -0", "+0 -1"])
 
-        search.setEnabled(false, books: books)
-        await search.pending?.value
+        // A fresh instance (cold launch) persists digests and skips redundant re-indexing.
+        let relaunched = SystemSearch(defaults: defaults, index: index)
+        relaunched.update(books: [books[0]])
+        await relaunched.pending?.value
+        calls = await index.calls
+        XCTAssertEqual(calls, ["+2 -0", "+0 -1"])
+
+        relaunched.setEnabled(false, books: books)
+        await relaunched.pending?.value
         indexed = await index.indexed
         calls = await index.calls
         XCTAssertTrue(indexed.isEmpty)
         XCTAssertEqual(calls.last, "removeAll")
-        XCTAssertFalse(search.isEnabled)
+        XCTAssertFalse(relaunched.isEnabled)
     }
 
     func test_signingOutRemovesTheLibraryFromTheIndex() async throws {
@@ -227,5 +268,115 @@ final class SystemSearchTests: XCTestCase {
         let indexed = await index.indexed
         XCTAssertTrue(indexed.isEmpty)
         XCTAssertTrue(search.isEnabled, "the choice stays for the next sign-in")
+    }
+}
+
+@MainActor
+final class DeviceCopyAndHardwareTests: XCTestCase {
+    func test_padDisablesShakeCarPlayAndPretendWatchWhileKeepingSyncedKeys() {
+        let padEnv = AccountEnvironment.live(id: "test-pad-" + UUID().uuidString.lowercased())
+        let phoneEnv = AccountEnvironment.live(id: "test-phone-" + UUID().uuidString.lowercased())
+        addTeardownBlock {
+            padEnv.eraseEverything()
+            phoneEnv.eraseEverything()
+        }
+
+        let pad = AppDevice(idiom: .pad, arguments: ["-pretendWatch"])
+        let phone = AppDevice(idiom: .phone, arguments: ["-pretendWatch"])
+        let padModel = AppModel(environment: padEnv, device: pad)
+        let phoneModel = AppModel(environment: phoneEnv, device: phone)
+        addTeardownBlock {
+            padModel.player.teardown()
+            phoneModel.player.teardown()
+        }
+
+        XCTAssertFalse(padModel.sleepTimer.supportsShake)
+        XCTAssertTrue(phoneModel.sleepTimer.supportsShake)
+        XCTAssertFalse(pad.supportsCarPlay)
+        XCTAssertTrue(phone.supportsCarPlay)
+        XCTAssertFalse(pad.pretendsWatch)
+        XCTAssertFalse(padModel.showsWatchBooks)
+        XCTAssertTrue(phone.pretendsWatch)
+
+        XCTAssertTrue(SettingsStore.syncedKeys.contains(SettingsStore.Key.shakeToExtend))
+        XCTAssertTrue(SettingsStore.syncedKeys.contains(SettingsStore.Key.resumeOnCarPlay))
+
+        XCTAssertEqual(
+            SleepTimerSheet.footerText(supportsShake: padModel.sleepTimer.supportsShake, shakeToExtend: true),
+            "Audio fades out over the last 30 seconds."
+        )
+        XCTAssertEqual(
+            SleepTimerSheet.footerText(supportsShake: phoneModel.sleepTimer.supportsShake, shakeToExtend: true),
+            "Audio fades out over the last 30 seconds. Shake your phone near the end to add more time."
+        )
+        XCTAssertEqual(
+            SleepTimerSheet.footerText(supportsShake: phoneModel.sleepTimer.supportsShake, shakeToExtend: false),
+            "Audio fades out over the last 30 seconds."
+        )
+    }
+
+    func test_deviceAwareAndDeviceNeutralCopyAcrossPhoneAndPad() {
+        let pad = AppDevice(idiom: .pad)
+        let phone = AppDevice(idiom: .phone)
+
+        XCTAssertEqual(StorageView.freeSpaceLabel(device: pad), "Free on iPad")
+        XCTAssertEqual(StorageView.freeSpaceLabel(device: phone), "Free on iPhone")
+
+        XCTAssertNil(SettingsView.nextInSeriesFooter(.off, device: pad))
+        XCTAssertEqual(
+            SettingsView.nextInSeriesFooter(.atStart, device: pad),
+            "When you start a book in a series, the book after it downloads too."
+        )
+        XCTAssertEqual(
+            SettingsView.nextInSeriesFooter(.atHalf, device: pad),
+            "The next book in a series downloads once you are that far through the one you're listening to, so it is ready when you finish without filling your iPad early."
+        )
+        XCTAssertEqual(
+            SettingsView.nextInSeriesFooter(.atEighty, device: phone),
+            "The next book in a series downloads once you are that far through the one you're listening to, so it is ready when you finish without filling your iPhone early."
+        )
+
+        XCTAssertEqual(
+            SettingsView.lockScreenFooter(limitControls: true, device: pad),
+            "The lock screen, Control Center and headphones offer play and pause only."
+        )
+        XCTAssertEqual(
+            SettingsView.lockScreenFooter(limitControls: true, device: phone),
+            "The lock screen, Control Center, CarPlay and headphones offer play and pause only."
+        )
+        XCTAssertEqual(
+            SettingsView.lockScreenFooter(limitControls: false, device: pad),
+            "With scrubbing off, the lock screen's progress bar can't be dragged, so a stray touch can't move you hours."
+        )
+
+        XCTAssertEqual(
+            AppearanceView.modeFooter(device: pad),
+            "System follows your iPad's light and dark setting and switches between the two themes below."
+        )
+        XCTAssertEqual(
+            AppearanceView.modeFooter(device: phone),
+            "System follows your iPhone's light and dark setting and switches between the two themes below."
+        )
+        XCTAssertEqual(
+            AppearanceView.fontFooter(device: pad),
+            "Text size follows your iPad's Text Size setting."
+        )
+        XCTAssertEqual(
+            AppearanceView.fontFooter(device: phone),
+            "Text size follows your iPhone's Text Size setting."
+        )
+
+        XCTAssertEqual(
+            SignInAgainNotice.subtitle,
+            "The server signed this device out. Downloads still play; nothing syncs until you sign in."
+        )
+        XCTAssertEqual(
+            Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") as? String,
+            "Shaking your device near the end of a sleep timer adds more time."
+        )
+        XCTAssertEqual(
+            WatchStorageOnPhone.installSteps,
+            "Open the Watch app on this iPhone, find SpokenShelf under Available Apps and tap Install. Then open SpokenShelf on the watch once."
+        )
     }
 }

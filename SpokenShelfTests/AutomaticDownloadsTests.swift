@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import ShelfCore
 
 /// The automatic download rules through `AutomaticDownloads` alone: a

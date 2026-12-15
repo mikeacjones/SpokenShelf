@@ -1,6 +1,8 @@
 import AVFoundation
 import UIKit
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -249,7 +251,7 @@ final class DemoServerTests: XCTestCase {
     }
 
     func test_playbackSessionDecodesAndResumesFromProgress() async throws {
-        let session = try await service.startPlaybackSession(itemId: "li-the-adventures-of-sherlock-holmes", deviceId: "test-device")
+        let session = try await service.startPlaybackSession(itemId: "li-the-adventures-of-sherlock-holmes", deviceId: "test-device", deviceModel: "iPhone")
         XCTAssertEqual(session.libraryItemId, "li-the-adventures-of-sherlock-holmes")
         XCTAssertEqual(session.playMethod, PlaybackSession.directPlay)
         XCTAssertEqual(session.audioTracks.count, 2)
@@ -264,7 +266,7 @@ final class DemoServerTests: XCTestCase {
         var me = try await service.me()
         XCTAssertEqual(me.progressByItem["li-the-adventures-of-sherlock-holmes"]?.currentTime ?? 0, 200, accuracy: 0.001)
 
-        try await service.closeSession(sessionId: session.id, body: SessionCloseBody(currentTime: session.duration, timeListened: 10, duration: session.duration))
+        try await service.closeSession(sessionId: session.id, body: SessionSyncBody(currentTime: session.duration, timeListened: 10, duration: session.duration))
         me = try await service.me()
         XCTAssertEqual(me.progressByItem["li-the-adventures-of-sherlock-holmes"]?.isFinished, true, "closing at the end finishes the book")
 
@@ -273,7 +275,7 @@ final class DemoServerTests: XCTestCase {
     }
 
     func test_localSessionsSync() async throws {
-        let (code, _, _) = try await send("POST", "/api/session/local", json: ["id": "local-1", "libraryItemId": "li-emma", "currentTime": 42.0, "duration": 224.856])
+        let (code, _, _) = try await send("POST", "/api/session/local", json: ["id": "local-1", "libraryItemId": "li-emma", "currentTime": 42.0, "duration": 120.0])
         XCTAssertEqual(code, 200)
         let (allCode, data, _) = try await send("POST", "/api/session/local-all", json: ["sessions": [
             ["id": "local-2", "libraryItemId": "li-dracula", "currentTime": 12.0, "duration": 131.0],
@@ -307,11 +309,11 @@ final class DemoServerTests: XCTestCase {
     }
 
     func test_progressWriteIsVisibleToLaterReads() async throws {
-        try await service.updateProgress(itemId: "li-persuasion", update: MediaProgressUpdate(duration: 224.856, currentTime: 60, progress: nil, isFinished: false))
+        try await service.updateProgress(itemId: "li-persuasion", update: MediaProgressUpdate(duration: 120.0, currentTime: 60, progress: nil, isFinished: false))
         var me = try await service.me()
         let p = try XCTUnwrap(me.progressByItem["li-persuasion"])
         XCTAssertEqual(p.currentTime, 60, accuracy: 0.001)
-        XCTAssertEqual(p.progress, 60 / 224.856, accuracy: 0.0001)
+        XCTAssertEqual(p.progress, 60 / 120.0, accuracy: 0.0001)
 
         let (_, data, _) = try await send("GET", "/api/me/progress/li-persuasion")
         XCTAssertEqual(try JSONDecoder().decode(MediaProgress.self, from: data).currentTime, 60, accuracy: 0.001)

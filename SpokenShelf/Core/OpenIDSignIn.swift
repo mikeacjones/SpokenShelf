@@ -3,6 +3,7 @@ import AuthenticationServices
 import CryptoKit
 import ShelfCore
 import UIKit
+import ShelfPhoneCore
 
 /// Single sign-on through the server's OpenID mobile flow (checked against
 /// Audiobookshelf 2.38.0, server/Auth.js and server/auth/OidcAuthStrategy.js):
@@ -29,6 +30,7 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     private let base: URL
     private let headers: [String: String]
     private let session: URLSession
+    private let ownsSession: Bool
     private var webSession: ASWebAuthenticationSession?
 
     init(base: URL, headers: [String: String], session: URLSession? = nil) {
@@ -36,6 +38,7 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         self.headers = headers
         if let session {
             self.session = session
+            self.ownsSession = false
         } else {
             let config = URLSessionConfiguration.ephemeral
             config.httpCookieAcceptPolicy = .always
@@ -45,13 +48,22 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             // cookie would not come back with the callback.
             config.timeoutIntervalForRequest = 20
             self.session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+            self.ownsSession = true
         }
     }
 
-    nonisolated static func pkcePair() -> (verifier: String, challenge: String) {
-        var bytes = [UInt8](repeating: 0, count: 32)
+    deinit {
+        if ownsSession { session.finishTasksAndInvalidate() }
+    }
+
+    private nonisolated static func randomToken(byteCount: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let verifier = base64URL(Data(bytes))
+        return base64URL(Data(bytes))
+    }
+
+    nonisolated static func pkcePair() -> (verifier: String, challenge: String) {
+        let verifier = randomToken(byteCount: 32)
         let challenge = base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
         return (verifier, challenge)
     }
@@ -66,17 +78,16 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     /// page, it returns the callback URL.
     func run(browse: ((URL) async throws -> URL)? = nil) async throws -> LoginUser {
         let (verifier, challenge) = Self.pkcePair()
-        let state = Self.base64URL(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
+        let state = Self.randomToken(byteCount: 16)
 
-        var start = URLComponents(url: base.appendingPathComponent("auth/openid"), resolvingAgainstBaseURL: false)!
-        start.queryItems = [
+        let startURL = endpoint("auth/openid", query: [
             .init(name: "response_type", value: "code"),
             .init(name: "redirect_uri", value: Self.redirectURI),
             .init(name: "code_challenge", value: challenge),
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "state", value: state),
-        ]
-        let (data, response) = try await session.data(for: request(start.url!))
+        ])
+        let (data, response) = try await session.data(for: request(startURL))
         guard let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode),
               let location = http.value(forHTTPHeaderField: "Location"), let providerURL = URL(string: location, relativeTo: base)
         else {
@@ -90,9 +101,12 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         guard items.first(where: { $0.name == "state" })?.value == state,
               let code = items.first(where: { $0.name == "code" })?.value else { throw OpenIDError.stateMismatch }
 
-        var finish = URLComponents(url: base.appendingPathComponent("auth/openid/callback"), resolvingAgainstBaseURL: false)!
-        finish.queryItems = [.init(name: "state", value: state), .init(name: "code", value: code), .init(name: "code_verifier", value: verifier)]
-        var finishRequest = request(finish.url!)
+        let finishURL = endpoint("auth/openid/callback", query: [
+            .init(name: "state", value: state),
+            .init(name: "code", value: code),
+            .init(name: "code_verifier", value: verifier),
+        ])
+        var finishRequest = request(finishURL)
         finishRequest.setValue("true", forHTTPHeaderField: "x-return-tokens")
         let (body, finishResponse) = try await session.data(for: finishRequest)
         guard let status = (finishResponse as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
@@ -101,6 +115,12 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         let login = try JSONDecoder().decode(LoginResponse.self, from: body)
         guard login.user.bearerToken != nil else { throw AuthError.noTokenInResponse }
         return login.user
+    }
+
+    private func endpoint(_ path: String, query: [URLQueryItem]) -> URL {
+        var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        components.queryItems = query
+        return components.url!
     }
 
     private func request(_ url: URL) -> URLRequest {
@@ -121,7 +141,8 @@ final class OpenIDSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     }
 
     private func authenticate(at url: URL) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+        defer { webSession = nil }
+        return try await withCheckedThrowingContinuation { continuation in
             let web = makeWebAuthenticationSession(url: url) { callback, error in
                 if let callback { continuation.resume(returning: callback) }
                 else { continuation.resume(throwing: error ?? OpenIDError.cancelled) }

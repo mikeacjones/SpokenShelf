@@ -1,5 +1,7 @@
 import AVFoundation
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -31,7 +33,7 @@ enum StubbedStream {
             """.utf8))
         }
         let client = offlineClient(config: ServerConfig(url: address, username: "u"), token: "access-token-value")
-        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "access-token-value" }, deviceID: "d")
+        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "access-token-value" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: progress)
         // Its own, or a pause left by another test would be rewound from.
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
@@ -177,7 +179,7 @@ final class PlayerKeepAliveTests: XCTestCase {
         let resolve = engine.localURLResolver
         engine.teardown()
         engine = PlayerEngine(service: { LibraryService(client: offlineClient(config: addresses.config, token: "t")) },
-                              tokenProvider: { "t" }, deviceID: "d")
+                              tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.localURLResolver = { url in
@@ -262,13 +264,13 @@ final class PlayerKeepAliveTests: XCTestCase {
         }
         defer { HoldSyncURLProtocol.releaseHeld(); HoldSyncURLProtocol.reset() }
 
-        let shortClip = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let shortClip = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sleep-chime", withExtension: "m4a"))
         let longClip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
         let client = APIClient(baseURL: URL(string: "https://race.example.com")!, token: "t", session: HoldSyncURLProtocol.session(),
                                decoder: JSONDecoder(), encoder: JSONEncoder())
 
         engine.teardown()
-        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.localURLResolver = { url in url.path.contains("/s-book-1/") ? shortClip : longClip }
@@ -322,27 +324,27 @@ final class PlayerKeepAliveTests: XCTestCase {
         OfflineURLProtocol.handler = { request in
             let path = request.url?.pathComponents ?? []
             guard path.count > 3, path[2] == "items" else { return (200, Data("{}".utf8)) }
-            let bookJSON = Data(#"{"id": "book-1", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m", "metadata": {"title": "Book"}, "duration": 450, "chapters": [{"id": 0, "start": 0, "end": 225, "title": "Ch 1"}, {"id": 1, "start": 225, "end": 450, "title": "Ch 2"}]}}"#.utf8)
+            let bookJSON = Data(#"{"id": "book-1", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m", "metadata": {"title": "Book"}, "duration": 240, "chapters": [{"id": 0, "start": 0, "end": 120, "title": "Ch 1"}, {"id": 1, "start": 120, "end": 240, "title": "Ch 2"}]}}"#.utf8)
             guard path.last == "play" else { return (200, bookJSON) }
             return (200, Data("""
-            {"id": "s1", "libraryItemId": "book-1", "displayTitle": "Book", "duration": 450, "playMethod": 0,
-             "serverVersion": "2.38.0", "currentTime": 223.8,
-             "chapters": [{"id": 0, "start": 0, "end": 225, "title": "Ch 1"},
-                          {"id": 1, "start": 225, "end": 450, "title": "Ch 2"}],
-             "audioTracks": [{"index": 1, "duration": 225, "contentUrl": "/api/items/book-1/file/1", "startOffset": 0},
-                             {"index": 2, "duration": 225, "contentUrl": "/api/items/book-1/file/2", "startOffset": 225}]}
+            {"id": "s1", "libraryItemId": "book-1", "displayTitle": "Book", "duration": 240, "playMethod": 0,
+             "serverVersion": "2.38.0", "currentTime": 118.8,
+             "chapters": [{"id": 0, "start": 0, "end": 120, "title": "Ch 1"},
+                          {"id": 1, "start": 120, "end": 240, "title": "Ch 2"}],
+             "audioTracks": [{"index": 1, "duration": 120, "contentUrl": "/api/items/book-1/file/1", "startOffset": 0},
+                             {"index": 2, "duration": 120, "contentUrl": "/api/items/book-1/file/2", "startOffset": 120}]}
             """.utf8))
         }
 
         await engine.load(item: StubbedStream.book())
-        engine.seek(to: 223.8)
+        engine.seek(to: 118.8)
         XCTAssertEqual(engine.currentChapterIndex, 0)
 
         let lockScreen = CountingNowPlaying()
         engine.attach(nowPlaying: lockScreen)
         engine.play()
 
-        await eventually("playback advances into track 2 / chapter 2") { engine.currentTime >= 225.5 }
+        await eventually("playback advances into track 2 / chapter 2") { engine.currentTime >= 120.5 }
         XCTAssertEqual(engine.currentChapterIndex, 1)
         XCTAssertEqual(lockScreen.metadataChapters, [0, 1], "crossing the track boundary into chapter 2 must refresh Now Playing metadata")
     }
@@ -502,7 +504,7 @@ final class PlayerKeepAliveTests: XCTestCase {
         let client = APIClient(baseURL: URL(string: "https://switch.example.com")!, token: "t",
                                session: HoldSyncURLProtocol.session(), decoder: JSONDecoder(), encoder: JSONEncoder())
         engine.teardown()
-        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.localURLResolver = { _ in clip }
@@ -921,7 +923,7 @@ final class HeldPlaceTests: XCTestCase {
         let clip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
         client = clientFor("held-a.example.com")
         engine = PlayerEngine(service: { [unowned self] in LibraryService(client: self.client) },
-                              tokenProvider: { HeldPlaceServer.lock.withLock { HeldPlaceServer.keychain } }, deviceID: "d")
+                              tokenProvider: { HeldPlaceServer.lock.withLock { HeldPlaceServer.keychain } }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.smartRewindEnabled = false

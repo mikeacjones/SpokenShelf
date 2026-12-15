@@ -30,9 +30,9 @@ The colour themes use the palettes of these open-source projects, each under its
 - Melange (Sergio Vargas)
 - Dayfox (EdenEast, from Nightfox)
 
-## Bundled Fonts
+## Optional Fonts
 
-Five open-source font families are included as subsets under the **SIL Open Font License 1.1** (none declares a Reserved Font Name):
+Five open-source font families are available as optional on-demand subsets under the **SIL Open Font License 1.1** (none declares a Reserved Font Name):
 
 | Family | Copyright | Licence |
 | --- | --- | --- |

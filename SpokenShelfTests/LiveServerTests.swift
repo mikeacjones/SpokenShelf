@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -248,7 +250,8 @@ final class LiveServerTests: XCTestCase {
         let engine = PlayerEngine(
             service: { LibraryService(client: auth.client) },
             tokenProvider: { auth.token },
-            deviceID: "spokenshelf-live-tests"
+            deviceID: "spokenshelf-live-tests",
+            deviceModel: "iPhone"
         )
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
 
@@ -354,7 +357,8 @@ final class LiveServerTests: XCTestCase {
         let engine = PlayerEngine(
             service: { LibraryService(client: APIClient.default(config: ServerConfig(url: "https://invalid.invalid", username: ""), token: nil)) },
             tokenProvider: { nil },
-            deviceID: "spokenshelf-live-tests"
+            deviceID: "spokenshelf-live-tests",
+            deviceModel: "iPhone"
         )
         engine.downloadStore = store
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("offline-progress"))
@@ -526,7 +530,8 @@ final class LiveServerTests: XCTestCase {
         let engine = PlayerEngine(
             service: { LibraryService(client: auth.client) },
             tokenProvider: { auth.token },
-            deviceID: "spokenshelf-live-tests"
+            deviceID: "spokenshelf-live-tests",
+            deviceModel: "iPhone"
         )
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
 
@@ -603,7 +608,7 @@ final class LiveServerTests: XCTestCase {
         let original = try await service.me().progressByItem[book.id]
         // A device of its own: the server lets go of a device's open
         // session when the device starts another, as other tests do.
-        let engine = PlayerEngine(service: { LibraryService(client: auth.client) }, tokenProvider: { auth.token }, deviceID: "spokenshelf-live-resume")
+        let engine = PlayerEngine(service: { LibraryService(client: auth.client) }, tokenProvider: { auth.token }, deviceID: "spokenshelf-live-resume", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
         engine.smartRewindEnabled = false
 
@@ -617,7 +622,7 @@ final class LiveServerTests: XCTestCase {
             await engine.waitForPendingServerCalls()
             let old = try XCTUnwrap(engine.session)
 
-            try await service.closeSession(sessionId: old.id, body: SessionCloseBody(currentTime: engine.currentTime, timeListened: 0, duration: engine.duration))
+            try await service.closeSession(sessionId: old.id, body: SessionSyncBody(currentTime: engine.currentTime, timeListened: 0, duration: engine.duration))
             let dead = try XCTUnwrap(old.audioTracks.first.flatMap { service.publicTrackURL(for: $0, in: old) })
             let (_, answer) = try await URLSession.shared.data(from: dead)
             XCTAssertEqual((answer as? HTTPURLResponse)?.statusCode, 404, "the case being tested: the address of the audio is dead")
@@ -654,7 +659,8 @@ final class LiveServerTests: XCTestCase {
         let engine = PlayerEngine(
             service: { LibraryService(client: auth.client) },
             tokenProvider: { auth.token },
-            deviceID: "spokenshelf-live-tests"
+            deviceID: "spokenshelf-live-tests",
+            deviceModel: "iPhone"
         )
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
 

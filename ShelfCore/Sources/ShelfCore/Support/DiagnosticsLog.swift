@@ -28,18 +28,20 @@ public final class DiagnosticsLog: @unchecked Sendable {
         lock.withLock { metricSummaries.append(contentsOf: lines) }
     }
 
+    private static let redactionRegexes: [NSRegularExpression] = [
+        #"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+"#,
+        #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#,
+        #"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"#,
+        #"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     /// Replaces anything that looks like a URL, an email address or a
     /// bearer token.
     public static func redact(_ text: String) -> String {
         var result = text
-        let patterns = [
-            #"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+"#,
-            #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#,
-            #"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"#,
-            #"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"#,
-        ]
-        for pattern in patterns {
-            result = result.replacingOccurrences(of: pattern, with: "<redacted>", options: .regularExpression)
+        for regex in redactionRegexes {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "<redacted>")
         }
         return result
     }

@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -529,15 +531,38 @@ final class LibrarySyncTests: XCTestCase {
         _ = try await sync()
         let nothing = try await sync()
         XCTAssertFalse(nothing.changed)
+        XCTAssertFalse(nothing.progressOnlyChanged)
 
         server.progress = [["id": "p1", "libraryItemId": "b1", "duration": 3600, "progress": 0.5, "currentTime": 1800,
                             "isFinished": false, "lastUpdate": 1000]]
         let progress = try await sync()
         XCTAssertTrue(progress.changed)
+        XCTAssertTrue(progress.progressOnlyChanged)
 
         server.books.append(.init(id: "b2", title: "Two", updatedAt: 2, addedAt: 2))
         let book = try await sync()
         XCTAssertTrue(book.changed)
+        XCTAssertFalse(book.progressOnlyChanged)
+    }
+
+    func test_standingUpdatesAcrossProgressEditsAndSync() async throws {
+        server.books = [.init(id: "b1", title: "One", updatedAt: 1)]
+        let local = PlaybackProgressStore(directory: tempDir())
+        let cache = LibraryCache(database: database, localProgress: local)
+        await cache.refresh(service: service)
+        XCTAssertNil(cache.standing.marks["b1"])
+
+        cache.applyProgressEdit(itemID: "b1") { p in
+            p.currentTime = 120
+            p.progress = 0.2
+            p.lastUpdate = 2000
+        }
+        XCTAssertEqual(cache.standing.marks["b1"]?.started, true)
+
+        server.progress = [["id": "p1", "libraryItemId": "b1", "duration": 600, "progress": 1.0, "currentTime": 600,
+                            "isFinished": true, "lastUpdate": 5000, "finishedAt": 5000]]
+        await cache.refresh(service: service)
+        XCTAssertEqual(cache.standing.marks["b1"]?.finished, true)
     }
 
     func test_newerLocalProgressIsNotOverwrittenBySync() async throws {
@@ -1037,6 +1062,18 @@ final class SearchIndexTests: XCTestCase {
         let family = index.search("family")
         XCTAssertEqual(family.genreNames, ["Family"])
         XCTAssertEqual(family.tagNames, ["Family"])
+    }
+
+    func test_nfcNormalizationAndAcrossFieldMatching() {
+        let decomposed = "Α\u{0301}λφα" // NFD Greek Alpha + combining acute
+        let precomposed = "\u{0386}λφα" // NFC Άλφα
+        let index = SearchIndex(books: [
+            book("g", decomposed, author: "Πλάτων"),
+            book("x", "Foundation", author: "Isaac Asimov", narrator: "Scott Brick", series: "Robots #1"),
+        ])
+        XCTAssertEqual(index.search(precomposed).bookIDs, ["g"])
+        XCTAssertEqual(index.search("foundation asimov").bookIDs, ["x"])
+        XCTAssertEqual(index.search("robots brick").bookIDs, ["x"])
     }
 
     func test_twoThousandBooksSearchWellUnderBudget() {

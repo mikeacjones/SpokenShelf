@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import ShelfCore
 import Speech
+import ShelfPhoneCore
 
 /// Why a passage could not be turned into text, in the listener's terms.
 enum TranscriptionFailure: Error, Equatable {
@@ -59,7 +60,7 @@ actor PassageTranscriber {
     private let tracks: @Sendable (String) async -> [Track]?
     private let language: @Sendable (String) async -> String?
     private let engine: SpeechEngine
-    private var running: Task<Void, Never>?
+    private var running: Task<String, Error>?
 
     /// `tracks` gives a book's downloaded files (nil when it is not fully
     /// on the device); `language` the book's language as the server has it.
@@ -79,7 +80,7 @@ actor PassageTranscriber {
         let previous = running
         let work = Task { [tracks, language, engine] () throws -> String in
             defer { installing?.finish() }
-            await previous?.value
+            _ = try? await previous?.value
             guard let files = await tracks(itemID), let window = Self.window(around: time, in: files) else {
                 throw TranscriptionFailure.notDownloaded
             }
@@ -89,7 +90,7 @@ actor PassageTranscriber {
             guard !text.isEmpty else { throw TranscriptionFailure.noSpeech }
             return text
         }
-        running = Task { _ = try? await work.value }
+        running = work
         return try await work.value
     }
 
@@ -116,6 +117,8 @@ actor PassageTranscriber {
         return Window(url: track.url, start: start, end: end, fileDuration: track.duration)
     }
 
+    private static let englishLocale = Locale(identifier: "en")
+
     /// The book's language when the server names one the system can make
     /// sense of ("en", "en-GB", "English"), else the device's.
     static func locale(for language: String?, device: Locale = .current) -> Locale {
@@ -128,7 +131,7 @@ actor PassageTranscriber {
         // A name: find the language called that, in English or in itself.
         let wanted = language.lowercased()
         for code in Locale.LanguageCode.isoLanguageCodes {
-            let english = Locale(identifier: "en").localizedString(forLanguageCode: code.identifier)?.lowercased()
+            let english = englishLocale.localizedString(forLanguageCode: code.identifier)?.lowercased()
             if english == wanted { return Locale(identifier: code.identifier) }
         }
         return device
@@ -177,11 +180,11 @@ enum BookmarkNote {
 /// The system's on-device recogniser. Nothing leaves the device; the
 /// system fetches a language's model itself the first time it is needed.
 struct SystemSpeechEngine: SpeechEngine {
-    static var isAvailable: Bool { SpeechTranscriber.isAvailable }
+    static let isAvailable = SpeechTranscriber.isAvailable
 
     func transcribe(file: URL, from start: Double, to end: Double, locale: Locale,
                     installing: AsyncStream<Double>.Continuation?) async throws -> String {
-        guard SpeechTranscriber.isAvailable else { throw TranscriptionFailure.unavailable }
+        guard Self.isAvailable else { throw TranscriptionFailure.unavailable }
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw TranscriptionFailure.languageUnsupported }
         let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
         switch await AssetInventory.status(forModules: [transcriber]) {
@@ -227,19 +230,33 @@ struct SystemSpeechEngine: SpeechEngine {
         let format = source.processingFormat
         let rate = format.sampleRate
         let first = AVAudioFramePosition(max(start, 0) * rate)
-        let count = AVAudioFrameCount(max(min(end * rate, Double(source.length)) - Double(first), 0))
-        guard count > 0, first < source.length, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count) else {
+        let total = AVAudioFramePosition(max(min(end * rate, Double(source.length)) - Double(first), 0))
+        let chunkFrames: AVAudioFramePosition = 32_768
+        guard total > 0, first < source.length,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(min(chunkFrames, total))) else {
             throw TranscriptionFailure.noSpeech
         }
         source.framePosition = first
-        try source.read(into: buffer, frameCount: count)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("passage-\(UUID().uuidString).caf")
-        let output = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-        try output.write(from: buffer)
-        return url
+        do {
+            let output = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+            var remaining = total
+            while remaining > 0 {
+                let wanted = AVAudioFrameCount(min(chunkFrames, remaining))
+                try source.read(into: buffer, frameCount: wanted)
+                if buffer.frameLength == 0 { break }
+                try output.write(from: buffer)
+                remaining -= AVAudioFramePosition(buffer.frameLength)
+            }
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
     }
 }
 
+#if DEBUG
 /// Stands in for the recogniser in UI tests: every passage is this one
 /// sentence, after a moment.
 struct ScriptedSpeechEngine: SpeechEngine {
@@ -251,3 +268,4 @@ struct ScriptedSpeechEngine: SpeechEngine {
         return Self.sentence
     }
 }
+#endif

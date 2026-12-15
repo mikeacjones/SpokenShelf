@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -393,7 +395,7 @@ final class AdversarialPlayerTests: XCTestCase {
             }
         }
         let service = LibraryService(client: offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t"))
-        let engine = PlayerEngine(service: { service }, tokenProvider: { "t" }, deviceID: "d")
+        let engine = PlayerEngine(service: { service }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent(UUID().uuidString))
         let item = try JSONDecoder().decode(ShelfCore.LibraryItem.self, from: Self.book)
         await engine.load(item: item)

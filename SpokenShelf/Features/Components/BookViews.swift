@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// A cover in a grid or shelf: cover, title, author, progress and a
 /// downloaded mark. Draws from the cache only; the cover is the one async
@@ -41,6 +42,9 @@ struct BookGridCell: View {
                             .padding(.trailing, CGFloat((unavailable ? 1 : 0) + (downloads.record(for: item.id) != nil ? 1 : 0) + (watch != .notOnWatch ? 1 : 0)) * 22)
                     }
                 }
+                // Cover-scoped lift so the title and author baseline beneath never warp.
+                .contentShape(.hoverEffect, .rect(cornerRadius: Radius.cover))
+                .hoverEffect(.lift)
             Text(item.title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(3)
@@ -332,12 +336,10 @@ struct BookMenu: ViewModifier {
     var removal: Removal?
 
     @Environment(AppModel.self) private var model
-    @Environment(LibraryCache.self) private var cache
     @Environment(DownloadStore.self) private var downloads
     @Environment(UpNextQueue.self) private var queue
 
     func body(content: Content) -> some View {
-        let finished = cache.progress(for: item.id)?.isFinished == true
         let record = downloads.record(for: item.id)
         content
             .contextMenu {

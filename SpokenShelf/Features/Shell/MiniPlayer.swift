@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// The system bottom accessory while a book is loaded: cover, title, a
 /// thin progress line and play/pause; in the inline placement (tab bar
@@ -42,8 +43,10 @@ struct MiniPlayer: View {
                         .padding(.horizontal, Spacing.s)
                         .frame(minHeight: 32)
                         .background(Capsule().fill(Color.secondary.opacity(0.18)))
+                        .contentShape(.hoverEffect, Capsule())
+                        .hoverEffect(.highlight)
                         .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        .contentShape(.interaction, Rectangle())
                         // The time is the point of it: the title gives
                         // way, never this.
                         .fixedSize()
@@ -155,7 +158,9 @@ struct PlayPauseButton: View {
             }
             .font(size == .mini ? .title3 : .system(size: 44, weight: .semibold))
             .frame(width: size == .mini ? 44 : 88, height: size == .mini ? 44 : 88)
-            .contentShape(Rectangle())
+            .contentShape(.interaction, Rectangle())
+            .contentShape(.hoverEffect, Circle())
+            .hoverEffect(size == .mini ? .highlight : .lift, isEnabled: player.state != .loading)
         }
         .buttonStyle(.plain)
         .disabled(player.state == .loading)

@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// "Edit Tags…" in a book page's menu: for an account that may change a
 /// book's tags on the server.
@@ -50,6 +51,7 @@ struct EditTagsSheet: View {
             }
             .navigationTitle("Tags")
             .navigationBarTitleDisplayMode(.inline)
+            .keepsNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 if !unavailable {

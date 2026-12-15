@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -858,7 +860,7 @@ final class PendingProgressSyncTests: XCTestCase {
             }
         }
         let service = LibraryService(client: offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "mjones"), token: "token"))
-        let engine = PlayerEngine(service: { service }, tokenProvider: { "token" }, deviceID: "device")
+        let engine = PlayerEngine(service: { service }, tokenProvider: { "token" }, deviceID: "device", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
         engine.progressStore.save(
             itemId: "book-1",
@@ -909,7 +911,7 @@ final class PendingProgressSyncTests: XCTestCase {
             }
         }
         let service = LibraryService(client: offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "mjones"), token: "token"))
-        let engine = PlayerEngine(service: { service }, tokenProvider: { "token" }, deviceID: "device")
+        let engine = PlayerEngine(service: { service }, tokenProvider: { "token" }, deviceID: "device", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress-newer-server"))
         engine.progressStore.save(
             itemId: "book-1",
@@ -960,7 +962,7 @@ final class PendingProgressSyncTests: XCTestCase {
             }
         }
         let service = LibraryService(client: offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "mjones"), token: "token"))
-        let engine = PlayerEngine(service: { service }, tokenProvider: { "token" }, deviceID: "device")
+        let engine = PlayerEngine(service: { service }, tokenProvider: { "token" }, deviceID: "device", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent(UUID().uuidString))
         let clip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
         engine.localURLResolver = { _ in clip }

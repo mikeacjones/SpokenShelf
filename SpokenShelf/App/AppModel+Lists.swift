@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Playlists and collections as the app acts on them: play, queue,
 /// download.
@@ -74,12 +75,7 @@ extension AppModel {
 
     /// Re-resolves whenever a list changes, here or from the server.
     func followListsForTheWatch() {
-        withObservationTracking { _ = bookLists.revision } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.refreshWatchLists()
-                self?.followListsForTheWatch()
-            }
-        }
+        observe({ $0.bookLists.revision }) { $0.refreshWatchLists() }
     }
 
     /// Every unfinished book of a series, in order, to the watch.

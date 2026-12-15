@@ -1,6 +1,7 @@
 import ShelfCore
 import SwiftUI
 import AuthenticationServices
+import ShelfPhoneCore
 
 /// Sign-in, with the saved server address and user name prefilled. The
 /// address can be tested before any credentials are sent. Advanced, closed
@@ -13,6 +14,7 @@ struct LoginView: View {
     @Environment(AuthStore.self) private var auth
     @Environment(Accounts.self) private var accounts
     @Environment(\.accountActions) private var accountActions
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var url = ""
     @State private var username = ""
     @State private var password = ""
@@ -48,6 +50,19 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             ThemedForm {
+                if sizeClass == .regular {
+                    Section {
+                        Text("SpokenShelf")
+                            .font(.largeTitle.bold())
+                            .themedText()
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("login.header")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: Spacing.s, leading: 0, bottom: 0, trailing: 0))
+                    }
+                }
                 Section {
                     TextField("audiobooks.example.com", text: $url)
                         .keyboardType(.URL)
@@ -178,7 +193,14 @@ struct LoginView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
+            .readableListWidth(maxWidth: ReadableListWidth.formMaxWidth)
             .navigationTitle("SpokenShelf")
+            .navigationBarTitleDisplayMode(sizeClass == .regular ? .inline : .automatic)
+            .toolbar {
+                if sizeClass == .regular {
+                    ToolbarItem(placement: .principal) { EmptyView() }
+                }
+            }
             .onAppear {
                 guard !didPrefill else { return }
                 didPrefill = true

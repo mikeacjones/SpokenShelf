@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The phone's end of the link to the watch. It keeps the watch's picture
@@ -29,6 +30,7 @@ public final class PhoneSideLink {
     private let transport: WatchLinkTransport
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var lastRawShelf: WatchShelf?
     private var shelf: WatchShelf?
     private var player: PhonePlayerState?
     private var account: WatchAccountMarker?
@@ -37,8 +39,9 @@ public final class PhoneSideLink {
     /// A context the transport refused (the session was not up yet), to be
     /// sent when the watch can next be reached.
     private var contextIsStale = false
-    /// What has been sent as each book's cover, so it goes once.
-    private var sentCovers: [String: Data] = [:]
+    /// Digest of what has been sent as each book's cover, so it goes once
+    /// without retaining raw JPEG bytes in memory.
+    private var sentCovers: [String: SHA256.Digest] = [:]
 
     public init(transport: WatchLinkTransport) {
         self.transport = transport
@@ -68,10 +71,12 @@ public final class PhoneSideLink {
     /// Makes `shelf` the watch's shelf. Publishing the same shelf again
     /// sends nothing.
     public func publish(shelf newShelf: WatchShelf) {
-        let fitted = newShelf.fitting()
+        guard newShelf != lastRawShelf else { return }
+        lastRawShelf = newShelf
+        let (fitted, data) = newShelf.fittingEncoded(using: encoder)
         guard fitted != shelf else { return }
         shelf = fitted
-        context[WatchLinkContextKey.shelf] = try? encoder.encode(fitted)
+        context[WatchLinkContextKey.shelf] = data
         pushContext()
     }
 
@@ -106,10 +111,11 @@ public final class PhoneSideLink {
     /// Sends `image` (JPEG data, small) as the cover of a shelf book. The
     /// same image for the same book is sent once per launch.
     public func publish(cover image: Data, for bookID: String) {
-        guard sentCovers[bookID] != image else { return }
+        let digest = SHA256.hash(data: image)
+        guard sentCovers[bookID] != digest else { return }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("watch-cover-\(UUID().uuidString).jpg")
         guard (try? image.write(to: file, options: .atomic)) != nil else { return }
-        sentCovers[bookID] = image
+        sentCovers[bookID] = digest
         transport.sendFile(at: file, name: WatchLinkFileName.cover(bookID))
     }
 

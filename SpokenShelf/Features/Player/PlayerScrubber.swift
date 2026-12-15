@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Scoped to the current chapter by default, with a thin whole-book line
 /// and "time left in book" beneath. The two-segment control between the
@@ -14,7 +15,16 @@ struct PlayerScrubber: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.listeningTime) private var time
     @State private var dragFraction: Double?
+    @State private var isHovering = false
     private static let scopeWidth: CGFloat = 168
+
+    /// Capsule height: 6pt idle, 8pt on pointer hover when interactive
+    /// (unlocked and not loading), 10pt while actively dragging.
+    static func trackHeight(isDragging: Bool, isHovering: Bool, isInteractive: Bool) -> CGFloat {
+        if isDragging { return 10 }
+        if isInteractive && isHovering { return 8 }
+        return 6
+    }
 
     var body: some View {
         let range = ScrubberRange.make(scope: settings.scrubberScope, chapter: player.currentChapter, duration: player.duration)
@@ -38,17 +48,36 @@ struct PlayerScrubber: View {
                     .accessibilityHidden(true)
             }
             VStack(spacing: Spacing.s) {
+                let isInteractive = !model.isPlayerLocked && player.state != .loading
+                let trackHeight = Self.trackHeight(
+                    isDragging: dragFraction != nil,
+                    isHovering: isHovering,
+                    isInteractive: isInteractive
+                )
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.25)).frame(height: dragFraction == nil ? 6 : 10)
-                        Capsule().fill(.tint).frame(width: max(geo.size.width * fraction, 6), height: dragFraction == nil ? 6 : 10)
+                        Capsule().fill(Color.secondary.opacity(0.25)).frame(height: trackHeight)
+                        Capsule().fill(.tint).frame(width: max(geo.size.width * fraction, 6), height: trackHeight)
                     }
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        let hovering: Bool
+                        switch phase {
+                        case .active: hovering = isInteractive
+                        case .ended: hovering = false
+                        }
+                        if hovering != isHovering {
+                            withAnimation(.easeOut(duration: 0.12)) { isHovering = hovering }
+                        }
+                    }
+                    .onChange(of: isInteractive) { _, interactive in
+                        if !interactive, isHovering { isHovering = false }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                guard !model.isPlayerLocked, player.state != .loading else { return }
+                                guard isInteractive else { return }
                                 withAnimation(.easeOut(duration: 0.1)) {
                                     dragFraction = min(max(value.location.x / max(geo.size.width, 1), 0), 1)
                                 }
@@ -63,14 +92,16 @@ struct PlayerScrubber: View {
                 }
                 .frame(height: 32)
 
-                HStack {
+                HStack(spacing: 0) {
                     Text(TimeFormat.clock(position - range.start))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize()
+                    Spacer(minLength: Spacing.xs)
                     // Room for the scope control, which is laid over this row so
                     // that it stays a control of its own for assistive tech.
                     if hasScope, !stacked { Color.clear.frame(width: Self.scopeWidth, height: 44) }
+                    Spacer(minLength: Spacing.xs)
                     Text(TimeFormat.remaining(left))
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .fixedSize()
                 }
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)

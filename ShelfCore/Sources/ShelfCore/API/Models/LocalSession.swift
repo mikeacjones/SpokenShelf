@@ -13,7 +13,7 @@ public struct LocalSessionPayload: Codable, Equatable, Sendable {
     public let duration: Double
     public let playMethod: Int
     public let mediaPlayer: String
-    public let deviceInfo: DeviceInfoPayload
+    public let deviceInfo: StartSessionRequest.DeviceInfo
     public let timeListening: Double
     public let startTime: Double
     public let currentTime: Double
@@ -33,7 +33,7 @@ public struct LocalSessionPayload: Codable, Equatable, Sendable {
         duration: Double,
         playMethod: Int,
         mediaPlayer: String,
-        deviceInfo: DeviceInfoPayload,
+        deviceInfo: StartSessionRequest.DeviceInfo,
         timeListening: Double,
         startTime: Double,
         currentTime: Double,
@@ -60,28 +60,6 @@ public struct LocalSessionPayload: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.date = date
         self.dayOfWeek = dayOfWeek
-    }
-
-    public struct DeviceInfoPayload: Codable, Equatable, Sendable {
-        public let deviceId: String
-        public let clientName: String
-        public let clientVersion: String
-        public let manufacturer: String
-        public let model: String
-
-        public init(
-            deviceId: String,
-            clientName: String,
-            clientVersion: String,
-            manufacturer: String,
-            model: String
-        ) {
-            self.deviceId = deviceId
-            self.clientName = clientName
-            self.clientVersion = clientVersion
-            self.manufacturer = manufacturer
-            self.model = model
-        }
     }
 
     /// The server's "local" play method.

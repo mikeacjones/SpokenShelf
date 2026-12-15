@@ -24,6 +24,7 @@ public struct ListeningUpload {
     private let journal: ProgressJournal?
     private let history: PositionHistory?
     private let deviceID: String
+    private let deviceModel: String
 
     /// A playback session still open on the server: its listening is
     /// sent by the session itself, not here.
@@ -46,12 +47,13 @@ public struct ListeningUpload {
     /// A book's saved position changed or was acknowledged.
     public var positionSaved: (String) -> Void = { _ in }
 
-    public init(service: LibraryService, progress: PlaybackProgressStore, journal: ProgressJournal?, history: PositionHistory? = nil, deviceID: String) {
+    public init(service: LibraryService, progress: PlaybackProgressStore, journal: ProgressJournal?, history: PositionHistory? = nil, deviceID: String, deviceModel: String) {
         self.service = service
         self.progress = progress
         self.journal = journal
         self.history = history
         self.deviceID = deviceID
+        self.deviceModel = deviceModel
     }
 
     /// True when something is waiting to be sent.
@@ -62,7 +64,7 @@ public struct ListeningUpload {
     /// Sends every unacknowledged journal stretch that no live session
     /// covers as a local session (`POST /api/session/local-all`), so time
     /// listened offline reaches the server. Then compacts the journal.
-    public func sendListening() async {
+    public func sendListening(knownServerProgress: [String: MediaProgress]? = nil) async {
         guard let journal else { return }
         let live = liveSessionID()
         let loaded = loadedItem()
@@ -74,8 +76,13 @@ public struct ListeningUpload {
         // What the server had before any of this: it stamps progress
         // with its own clock when it takes a session, so whether its
         // position was the newer has to be known first.
-        let serverBefore = (try? await service.allProgress()).map { Dictionary($0.map { ($0.libraryItemId, $0) }, uniquingKeysWith: { a, _ in a }) }
-        guard mayContinue() else { return }
+        let serverBefore: [String: MediaProgress]?
+        if let knownServerProgress {
+            serverBefore = knownServerProgress
+        } else {
+            serverBefore = (try? await service.allProgress()).map { Dictionary($0.map { ($0.libraryItemId, $0) }, uniquingKeysWith: { a, _ in a }) }
+            guard mayContinue() else { return }
+        }
 
         // Entries recorded in a server session that is no longer open
         // here were to go up with that session's sync or its close. They
@@ -149,14 +156,14 @@ public struct ListeningUpload {
             let seqs = group.map(\.seq)
             let newer = standing(over: last, in: serverBefore)?.currentTime
             do {
-                try await service.closeSession(sessionId: sessionID, body: SessionCloseBody(currentTime: newer ?? last.position, timeListened: listened, duration: last.duration))
+                try await service.closeSession(sessionId: sessionID, body: SessionSyncBody(currentTime: newer ?? last.position, timeListened: listened, duration: last.duration))
                 remaining.removeAll { $0.sessionID == sessionID }
                 seqsByID["closed-\(sessionID)"] = seqs
             } catch APIError.http(let status, _) where status == 404 || status == 403 {
                 if let record {
                     remaining.removeAll { $0.sessionID == sessionID }
                     let item = loaded?.id == last.itemID ? loaded : nil
-                    if let payload = ProgressJournal.payload(for: group, item: item, deviceID: deviceID,
+                    if let payload = ProgressJournal.payload(for: group, item: item, deviceID: deviceID, deviceModel: deviceModel,
                                                              continuing: (sessionID, record.timeListening ?? 0)) {
                         payloads.append(payload)
                         seqsByID[payload.id] = seqs
@@ -182,7 +189,7 @@ public struct ListeningUpload {
         let stretches = ProgressJournal.stretches(from: remaining)
         for stretch in stretches {
             let item = loaded?.id == stretch.first?.itemID ? loaded : nil
-            guard let payload = ProgressJournal.payload(for: stretch, item: item, deviceID: deviceID) else { continue }
+            guard let payload = ProgressJournal.payload(for: stretch, item: item, deviceID: deviceID, deviceModel: deviceModel) else { continue }
             // Position-only entries (a seek while paused) are carried by
             // the progress update.
             if payload.timeListening > 0 { payloads.append(payload) }
@@ -244,7 +251,7 @@ public struct ListeningUpload {
             return
         }
         guard mayContinue() else { return }
-        await sendListening()
+        await sendListening(knownServerProgress: serverProgress)
 
         let loaded = loadedItem()
         for record in pending {

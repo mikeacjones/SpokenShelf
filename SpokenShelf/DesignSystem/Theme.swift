@@ -1,4 +1,3 @@
-import ShelfCore
 import SwiftUI
 import UIKit
 
@@ -15,6 +14,7 @@ struct ThemeColor: Equatable, Sendable {
 
     var color: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: 1) }
 
+    #if DEBUG
     /// WCAG relative luminance.
     var luminance: Double {
         func linear(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
@@ -26,6 +26,7 @@ struct ThemeColor: Equatable, Sendable {
         let a = luminance, b = other.luminance
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
+    #endif
 }
 
 /// A colour theme: five colours from a published open-source palette.
@@ -204,6 +205,57 @@ enum FontChoice: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The PostScript name of the bundled regular face.
+    var regularFaceName: String? {
+        switch self {
+        case .literata: "Literata-Regular"
+        case .atkinson: "AtkinsonHyperlegibleNext-Regular"
+        case .manrope: "Manrope-Regular"
+        case .jetBrainsMono: "JetBrainsMono-Regular"
+        case .iosevkaTerm: "Iosevka-Term"
+        case .standard, .rounded, .serif, .monospaced: nil
+        }
+    }
+
+    /// Whether this choice is fetched on demand via Apple On-Demand Resources.
+    var isDownloadable: Bool { family != nil }
+
+    /// The Apple On-Demand Resources tag for this family, or nil for system designs.
+    var odrTag: String? { isDownloadable ? "font-\(rawValue)" : nil }
+
+    /// The `.fontpack` resource name inside the ODR tag, or nil for system designs.
+    var packResourceName: String? { isDownloadable ? rawValue : nil }
+
+    /// The unpacked TTF file names for this family, regular through bold.
+    var fontFileNames: [String] {
+        switch self {
+        case .literata:
+            ["Literata-Regular.ttf", "Literata-Medium.ttf", "Literata-SemiBold.ttf", "Literata-Bold.ttf"]
+        case .atkinson:
+            ["AtkinsonHyperlegibleNext-Regular.ttf", "AtkinsonHyperlegibleNext-Medium.ttf",
+             "AtkinsonHyperlegibleNext-SemiBold.ttf", "AtkinsonHyperlegibleNext-Bold.ttf"]
+        case .manrope:
+            ["Manrope-Regular.ttf", "Manrope-Medium.ttf", "Manrope-SemiBold.ttf", "Manrope-Bold.ttf"]
+        case .jetBrainsMono:
+            ["JetBrainsMono-Regular.ttf", "JetBrainsMono-Medium.ttf", "JetBrainsMono-SemiBold.ttf", "JetBrainsMono-Bold.ttf"]
+        case .iosevkaTerm:
+            ["IosevkaTerm-Regular.ttf", "IosevkaTerm-Medium.ttf", "IosevkaTerm-SemiBold.ttf", "IosevkaTerm-Bold.ttf"]
+        case .standard, .rounded, .serif, .monospaced:
+            []
+        }
+    }
+
+    /// Nearest system design shown in previews before an on-demand family is downloaded.
+    var fallbackDesign: Font.Design {
+        switch self {
+        case .literata: .serif
+        case .jetBrainsMono, .iosevkaTerm: .monospaced
+        case .atkinson, .manrope: .default
+        case .standard, .rounded, .serif, .monospaced: design
+        }
+    }
+
+    #if DEBUG
     /// The PostScript names of the bundled files, regular first.
     var faceNames: [String] {
         switch self {
@@ -224,12 +276,19 @@ enum FontChoice: String, CaseIterable, Identifiable, Sendable {
     /// Latin. Atkinson Hyperlegible Next is Latin only; it is here for
     /// its legibility, and other scripts fall back to the system font.
     var coversGreekAndCyrillic: Bool { self != .atkinson }
+    #endif
 
     /// This choice at a fixed size, whatever the app is set to: for the
-    /// samples in Settings.
+    /// samples in Settings. Uses the nearest system design until an on-demand
+    /// family has been downloaded and registered.
+    @MainActor
     func sample(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        if let face = faceNames.first { return Font.custom(face, fixedSize: size).weight(weight) }
-        return .system(size: size, weight: weight, design: design)
+        if let face = regularFaceName,
+           OnDemandFonts.shared.status(for: self) == .installed,
+           OnDemandFonts.shared.isRegistered(self) {
+            return Font.custom(face, fixedSize: size).weight(weight)
+        }
+        return .system(size: size, weight: weight, design: fallbackDesign)
     }
 }
 
@@ -271,15 +330,17 @@ private struct Themed: ViewModifier {
     @Environment(\.fontChoice) private var fontChoice
 
     func body(content: Content) -> some View {
+        let activeFace = fontChoice.family == nil ? nil : AppFontState.shared.face
         content
             .tint(theme?.accent.color)
-            // nil, not .default, for a bundled family: an explicit design
-            // in the environment is applied to every font under it and
+            // nil, not .default, for an installed custom family: an explicit
+            // design in the environment is applied to every font under it and
             // turns a custom font back into the system one.
-            .fontDesign(fontChoice.family == nil ? fontChoice.design : nil)
+            .fontDesign(activeFace == nil ? fontChoice.design : nil)
             // Text with no font of its own (form rows, list rows) takes the
-            // environment's; nil leaves the system default in place.
-            .font(fontChoice.faceNames.first.map { Font.custom($0, size: 17, relativeTo: .body) })
+            // environment's; nil leaves the system default in place and
+            // subscribes to live on-demand font completion via AppFontState.
+            .font(activeFace.map { Font.custom($0, size: 17, relativeTo: .body) })
     }
 }
 
@@ -384,6 +445,7 @@ struct ThemedList<Content: View>: View {
 
     var body: some View {
         List { Group(content: content).themedGroupedRows() }
+            .listStyle(.insetGrouped)
             .themedScreen()
     }
 }

@@ -79,7 +79,7 @@ public struct ServerProbe: Sendable {
         case .timedOut: "The address did not respond in time."
         case .cannotFindHost, .dnsLookupFailed: "That host name could not be found."
         case .cannotConnectToHost: "The host refused the connection. Check the port."
-        case .notConnectedToInternet, .networkConnectionLost: "This iPhone is offline."
+        case .notConnectedToInternet, .networkConnectionLost: "This device is offline."
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
             "The secure connection failed. If the server uses plain HTTP, start the address with http://."

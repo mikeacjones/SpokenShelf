@@ -1,5 +1,6 @@
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// Applies what the server pushes (`ServerEvents`) through the same paths
 /// a sync uses, so there is one way progress, bookmarks and library
@@ -176,8 +177,9 @@ final class LiveUpdates {
                 // Fetched while the server is in reach, also for a book
                 // on no shelf that is preloaded.
                 for id in ids {
-                    guard let book = model.cache.book(id: id), let url = LibraryService.coverURL(for: book) else { continue }
-                    Task { _ = await CoverImageCache.shared.load(url) }
+                    guard let book = model.cache.book(id: id),
+                          let url = CoverURL.url(base: LibraryService.coverURL(for: book), width: 600, scale: 2) else { continue }
+                    Task { _ = await CoverImageCache.shared.load(url, maxPixel: 1200) }
                 }
             }
         }

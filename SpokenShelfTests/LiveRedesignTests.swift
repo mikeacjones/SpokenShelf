@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -118,13 +120,13 @@ final class LiveRedesignTests: XCTestCase {
         func listened() async throws -> Double { try await allTime() - before }
         func upload(_ journal: ProgressJournal) -> ListeningUpload {
             ListeningUpload(service: service, progress: PlaybackProgressStore(directory: tempDir.appendingPathComponent(UUID().uuidString)),
-                            journal: journal, deviceID: "spokenshelf-live-tests")
+                            journal: journal, deviceID: "spokenshelf-live-tests", deviceModel: "iPhone")
         }
         let now = PlaybackProgressStore.nowMillis()
 
         // The close arrived; the phone never heard.
-        let arrived = try await service.startPlaybackSession(itemId: book.id, deviceId: "spokenshelf-live-tests")
-        try await service.closeSession(sessionId: arrived.id, body: SessionCloseBody(currentTime: 60, timeListened: 60, duration: book.duration))
+        let arrived = try await service.startPlaybackSession(itemId: book.id, deviceId: "spokenshelf-live-tests", deviceModel: "iPhone")
+        try await service.closeSession(sessionId: arrived.id, body: SessionSyncBody(currentTime: 60, timeListened: 60, duration: book.duration))
         let first = ProgressJournal(database: try LibraryDatabase.temporary())
         first.append(itemID: book.id, position: 60, duration: book.duration, listened: 60, sessionID: arrived.id, sessionOpen: true, wallTime: now - 120_000)
         await upload(first).sendListening()
@@ -133,7 +135,7 @@ final class LiveRedesignTests: XCTestCase {
         XCTAssertEqual(total, 60, accuracy: 1, "a minute listened is a minute counted")
 
         // A sync arrived, then the close did not: 30 s more to send.
-        let lost = try await service.startPlaybackSession(itemId: book.id, deviceId: "spokenshelf-live-tests")
+        let lost = try await service.startPlaybackSession(itemId: book.id, deviceId: "spokenshelf-live-tests", deviceModel: "iPhone")
         try await service.syncSession(sessionId: lost.id, body: SessionSyncBody(currentTime: 100, timeListened: 40, duration: book.duration))
         // Listened to after the sync the server acknowledged, so newer
         // than the position that sync left on the server.
@@ -147,7 +149,7 @@ final class LiveRedesignTests: XCTestCase {
         // The app plays the book again on this device: the server lets
         // go of anything it still held for it, and must not write an
         // older copy over what was sent.
-        let next = try await service.startPlaybackSession(itemId: book.id, deviceId: "spokenshelf-live-tests")
+        let next = try await service.startPlaybackSession(itemId: book.id, deviceId: "spokenshelf-live-tests", deviceModel: "iPhone")
         total = try await listened()
         XCTAssertEqual(total, 60 + 70, accuracy: 1, "still there after playing again")
         // And the same again, as when that answer is lost too.
@@ -159,7 +161,7 @@ final class LiveRedesignTests: XCTestCase {
         XCTAssertEqual(total, 60 + 70, accuracy: 1, "sent twice, counted once")
 
         let list: SessionList = try await auth.client.get("/api/me/listening-sessions", query: [URLQueryItem(name: "itemsPerPage", value: "50")])
-        try? await service.closeSession(sessionId: next.id, body: SessionCloseBody(currentTime: 130, timeListened: 0, duration: book.duration))
+        try? await service.closeSession(sessionId: next.id, body: SessionSyncBody(currentTime: 130, timeListened: 0, duration: book.duration))
         for session in list.sessions where session.libraryItemId == book.id && !existing.contains(session.id) {
             try? await auth.client.delete("/api/sessions/\(session.id)")
         }
@@ -274,7 +276,7 @@ final class LiveRedesignTests: XCTestCase {
         let service = LibraryService(client: auth.client)
         let book = try await untouchedBook(service)
         let journal = ProgressJournal(database: try LibraryDatabase.temporary())
-        let engine = PlayerEngine(service: { LibraryService(client: auth.client) }, tokenProvider: { auth.token }, deviceID: "spokenshelf-live-tests")
+        let engine = PlayerEngine(service: { LibraryService(client: auth.client) }, tokenProvider: { auth.token }, deviceID: "spokenshelf-live-tests", deviceModel: "iPhone")
         engine.journal = journal
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
 
@@ -346,7 +348,7 @@ final class LiveRedesignTests: XCTestCase {
         }
         try await service.deleteBookmark(itemID: book.id, time: 12)
 
-        let session = try await service.startPlaybackSession(itemId: book.id, deviceId: "socket-test")
+        let session = try await service.startPlaybackSession(itemId: book.id, deviceId: "socket-test", deviceModel: "iPhone")
         try await service.syncSession(sessionId: session.id, body: SessionSyncBody(currentTime: 33, timeListened: 5, duration: book.duration))
         try await next("the session's progress arrives with its session id") { event in
             if case .progressChanged(let progress, let sessionID) = event {
@@ -354,7 +356,7 @@ final class LiveRedesignTests: XCTestCase {
             }
             return false
         }
-        try await service.closeSession(sessionId: session.id, body: SessionCloseBody(currentTime: 33, timeListened: 0, duration: book.duration))
+        try await service.closeSession(sessionId: session.id, body: SessionSyncBody(currentTime: 33, timeListened: 0, duration: book.duration))
         await events.stop()
         try? await auth.client.delete("/api/sessions/\(session.id)")
         await removeProgress(of: book.id, auth)
@@ -564,7 +566,7 @@ final class LiveRedesignTests: XCTestCase {
 
         let store = DownloadStore(directory: tempDir.appendingPathComponent("downloads"))
         let manager = DownloadManager(store: store, identifier: "tv.cruzjones.spokenshelf.tests.\(UUID().uuidString)")
-        let engine = PlayerEngine(service: { LibraryService(client: auth.client) }, tokenProvider: { auth.token }, deviceID: "spokenshelf-live-tests")
+        let engine = PlayerEngine(service: { LibraryService(client: auth.client) }, tokenProvider: { auth.token }, deviceID: "spokenshelf-live-tests", deviceModel: "iPhone")
         engine.downloadStore = store
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
         defer {

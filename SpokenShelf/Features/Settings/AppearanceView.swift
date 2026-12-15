@@ -28,6 +28,7 @@ struct AppearanceSummary: View {
 /// as it is tapped, to this screen too.
 struct AppearanceView: View {
     @Environment(SettingsStore.self) private var settings
+    var device: AppDevice = .current
 
     var body: some View {
         @Bindable var settings = settings
@@ -39,7 +40,7 @@ struct AppearanceView: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("appearance.mode")
             } footer: {
-                Text("System follows your iPhone's light and dark setting and switches between the two themes below.")
+                Text(Self.modeFooter(device: device))
             }
 
             if settings.appearance != .dark {
@@ -65,11 +66,21 @@ struct AppearanceView: View {
             } header: {
                 Text("Font")
             } footer: {
-                Text("Text size follows your iPhone's Text Size setting.")
+                Text(Self.fontFooter(device: device))
             }
         }
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
+        .keepsNavigationBar()
+        .onAppear { OnDemandFonts.shared.registerCachedFamilies() }
+    }
+
+    static func modeFooter(device: AppDevice) -> String {
+        "System follows your \(device.name)'s light and dark setting and switches between the two themes below."
+    }
+
+    static func fontFooter(device: AppDevice) -> String {
+        "Text size follows your \(device.name)'s Text Size setting."
     }
 }
 
@@ -98,6 +109,9 @@ private struct ThemeTile: View {
     let dark: Bool
     let isSelected: Bool
     let action: () -> Void
+    /// Reserves two lines at the tallest font's line height so switching to an
+    /// on-demand typeface does not shift the Font section below under the thumb.
+    @ScaledMetric(relativeTo: .caption) private var labelHeight: CGFloat = 36
 
     var body: some View {
         Button(action: action) {
@@ -113,6 +127,7 @@ private struct ThemeTile: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: labelHeight, alignment: .top)
             }
         }
         .buttonStyle(.plain)
@@ -173,6 +188,8 @@ private struct FontTile: View {
     let action: () -> Void
 
     var body: some View {
+        let status = OnDemandFonts.shared.status(for: choice)
+        let showsCustomFace = choice.isDownloadable && status == .installed && OnDemandFonts.shared.isRegistered(choice)
         Button(action: action) {
             VStack(spacing: Spacing.xs) {
                 Text("Aa")
@@ -184,8 +201,8 @@ private struct FontTile: View {
             }
             // Each tile shows its own typeface, whatever the app is set to:
             // the environment's design would otherwise restyle them all.
-            .fontDesign(choice.family == nil ? choice.design : nil)
-            .frame(maxWidth: .infinity, minHeight: 64)
+            .fontDesign(showsCustomFace ? nil : choice.fallbackDesign)
+            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64)
             .padding(.vertical, Spacing.s)
             .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -194,9 +211,37 @@ private struct FontTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(choice.label) font")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("font.\(choice.rawValue)")
+        .overlay(alignment: .topTrailing) {
+            if choice.isDownloadable {
+                statusBadge(status)
+                    .padding(6)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusBadge(_ status: OnDemandFonts.Status) -> some View {
+        switch status {
+        case .installed:
+            EmptyView()
+        case .downloading:
+            ProgressView()
+                .controlSize(.mini)
+        case .notDownloaded:
+            Image(systemName: "icloud.and.arrow.down")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+        case .failed:
+            Image(systemName: "exclamationmark.icloud")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -247,5 +292,6 @@ struct HomeLayoutView: View {
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Home Screen")
         .navigationBarTitleDisplayMode(.inline)
+        .keepsNavigationBar()
     }
 }

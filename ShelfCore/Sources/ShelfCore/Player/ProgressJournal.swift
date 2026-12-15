@@ -185,7 +185,7 @@ public final class ProgressJournal: Sendable {
     ///   its time the server's plus these entries'. The server sets a
     ///   known session's time to what it is sent, so sending this twice
     ///   counts once.
-    public static func payload(for stretch: [JournalEntry], item: LibraryItem?, deviceID: String,
+    public static func payload(for stretch: [JournalEntry], item: LibraryItem?, deviceID: String, deviceModel: String,
                                continuing: (id: String, timeListening: Double)? = nil) -> LocalSessionPayload? {
         guard let first = stretch.first, let last = stretch.last else { return nil }
         let listened = stretch.reduce(0) { $0 + $1.listened } + (continuing?.timeListening ?? 0)
@@ -217,7 +217,7 @@ public final class ProgressJournal: Sendable {
             playMethod: LocalSessionPayload.localPlayMethod,
             mediaPlayer: "avfoundation",
             deviceInfo: .init(deviceId: deviceID, clientName: "SpokenShelf", clientVersion: StartSessionRequest.appVersion,
-                              manufacturer: "Apple", model: "iPhone"),
+                              manufacturer: "Apple", model: deviceModel),
             timeListening: listened,
             startTime: max(first.position - first.listened, 0),
             currentTime: last.position,

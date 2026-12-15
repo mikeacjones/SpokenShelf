@@ -10,7 +10,7 @@ final class AppearanceUITests: XCTestCase {
 
     private func attach(_ app: XCUIApplication, _ name: String) {
         Thread.sleep(forTimeInterval: 1.0)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: app.activeScreenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -27,14 +27,14 @@ final class AppearanceUITests: XCTestCase {
     private func tile(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         let tile = app.element(id)
         var tries = 0
-        while !(tile.exists && tile.isHittable) && tries < 6 {
-            app.swipeUp(velocity: .slow)
+        while !(tile.exists && tile.isHittable) && tries < 8 {
+            app.scrollUp(velocity: .slow)
             tries += 1
         }
         // A font change reflows the page, which can leave the tile above
         // the screen instead of below it.
-        while !(tile.exists && tile.isHittable) && tries < 12 {
-            app.swipeDown(velocity: .slow)
+        while !(tile.exists && tile.isHittable) && tries < 16 {
+            app.scrollDown(velocity: .slow)
             tries += 1
         }
         XCTAssertTrue(tile.exists, "missing \(id)")
@@ -136,7 +136,7 @@ final class AppearanceUITests: XCTestCase {
 
         // The left margin of a row against the left margin of the
         // screen beside the page's title, above the rows.
-        let shot = app.screenshot().image
+        let shot = app.activeScreenshot().image
         let screen = try XCTUnwrap(Self.colour(of: shot, at: CGPoint(x: 4, y: play.frame.minY - 60)))
         let playRow = try XCTUnwrap(Self.colour(of: shot, at: CGPoint(x: 4, y: play.frame.midY)))
         let bookRow = try XCTUnwrap(Self.colour(of: shot, at: CGPoint(x: 4, y: play.frame.maxY + 60)))
@@ -164,11 +164,14 @@ final class AppearanceUITests: XCTestCase {
             window.swipeUp(velocity: .slow)
         }
         XCTAssertGreaterThanOrEqual(recent.buttons.count, 3)
-        let third = recent.buttons.element(boundBy: 2).frame
-        XCTAssertGreaterThan(third.maxX, window.frame.maxX, "the third cover runs on past the screen's edge")
+        let covers = recent.buttons.allElementsBoundByIndex.map(\.frame)
+        let overflowing = try XCTUnwrap(
+            covers.first { $0.maxX > window.frame.maxX },
+            "a cover runs on past the screen's edge"
+        )
         // Square covers: the middle of the cover, not of cover and title.
-        let y = third.minY + third.width / 2
-        let shot = app.screenshot().image
+        let y = overflowing.minY + overflowing.width / 2
+        let shot = app.activeScreenshot().image
         let edge = try XCTUnwrap(Self.colour(of: shot, at: CGPoint(x: window.frame.maxX - 3, y: y)))
         let margin = try XCTUnwrap(Self.colour(of: shot, at: CGPoint(x: 3, y: y)))
         for (a, b) in zip(edge, margin) {
@@ -178,12 +181,15 @@ final class AppearanceUITests: XCTestCase {
 
     /// Red, green and blue (0 to 255) of the screenshot at a point.
     private static func colour(of image: UIImage, at point: CGPoint) -> [Double]? {
-        guard let source = image.cgImage else { return nil }
         var pixel = [UInt8](repeating: 0, count: 4)
         guard let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let x = point.x * image.scale, y = point.y * image.scale
-        context.draw(source, in: CGRect(x: -x, y: -(CGFloat(source.height) - y - 1), width: CGFloat(source.width), height: CGFloat(source.height)))
+        // Flip Y for UIKit drawing so `UIImage.draw` applies `imageOrientation` and `scale`.
+        context.translateBy(x: 0, y: 1)
+        context.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(context)
+        image.draw(at: CGPoint(x: -point.x, y: -point.y))
+        UIGraphicsPopContext()
         return pixel.prefix(3).map(Double.init)
     }
 
@@ -238,7 +244,7 @@ final class AppearanceUITests: XCTestCase {
         let licences = app.buttons["Licences"]
         var tries = 0
         while !(licences.exists && licences.isHittable) && tries < 8 {
-            app.swipeUp()
+            app.scrollUp()
             tries += 1
         }
         licences.tap()

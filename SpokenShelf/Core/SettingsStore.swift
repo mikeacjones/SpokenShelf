@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ShelfCore
+import ShelfPhoneCore
 
 /// Every user setting, with the defaults from the redesign. Values live in
 /// UserDefaults under `settings.v2.*`; secrets (custom headers) live in the
@@ -12,7 +13,7 @@ final class SettingsStore {
 
     typealias LockScreenButtons = ShelfCore.LockScreenButtons
 
-    typealias NextInSeriesDownload = ShelfCore.NextInSeriesDownload
+    typealias NextInSeriesDownload = ShelfPhoneCore.NextInSeriesDownload
 
     typealias HeadphonePresses = ShelfCore.HeadphonePresses
 
@@ -61,29 +62,30 @@ final class SettingsStore {
     @ObservationIgnored var onChange: (() -> Void)?
 
     // Appearance
-    var appearance: AppearanceMode { didSet { store(appearance.rawValue, Key.appearance) } }
+    var appearance: AppearanceMode = .system { didSet { store(appearance.rawValue, Key.appearance) } }
     /// Theme ids; `Theme.systemID` is the system look. One is kept for
     /// each appearance, so following the system switches between them.
-    var lightThemeID: String { didSet { store(lightThemeID, Key.lightTheme) } }
-    var darkThemeID: String { didSet { store(darkThemeID, Key.darkTheme) } }
-    var fontChoice: FontChoice {
+    var lightThemeID: String = Theme.systemID { didSet { store(lightThemeID, Key.lightTheme) } }
+    var darkThemeID: String = Theme.systemID { didSet { store(darkThemeID, Key.darkTheme) } }
+    @ObservationIgnored private var fontRequestTask: Task<Void, Never>?
+    var fontChoice: FontChoice = .standard {
         didSet {
-            AppFontState.shared.face = fontChoice.faceNames.first
+            if !isReloading { applyFontChoice(fontChoice) }
             store(fontChoice.rawValue, Key.fontChoice)
         }
     }
 
     /// Which Home sections show and in what order.
-    var homeLayout: HomeLayout {
+    var homeLayout: HomeLayout = .standard {
         didSet { if let data = try? JSONEncoder().encode(homeLayout) { store(data, Key.homeLayout) } }
     }
 
     /// Off by default: Home is for what to listen to next, so Recently
     /// Added and Downloaded leave out books already finished.
-    var homeShowsFinished: Bool { didSet { store(homeShowsFinished, Key.homeShowsFinished) } }
+    var homeShowsFinished = false { didSet { store(homeShowsFinished, Key.homeShowsFinished) } }
     /// Home's shelves as rows, one book to a line, instead of covers
     /// side by side.
-    var homeShowsList: Bool { didSet { store(homeShowsList, Key.homeShowsList) } }
+    var homeShowsList = false { didSet { store(homeShowsList, Key.homeShowsList) } }
 
     /// The theme to draw with in the given appearance; `nil` is the
     /// system look.
@@ -92,88 +94,164 @@ final class SettingsStore {
     }
 
     // Playback
-    var skipBackInterval: Int { didSet { store(skipBackInterval, Key.skipBack) } }
-    var skipForwardInterval: Int { didSet { store(skipForwardInterval, Key.skipForward) } }
-    var smartRewind: Bool { didSet { store(smartRewind, Key.smartRewind) } }
-    var rememberSpeedPerBook: Bool { didSet { store(rememberSpeedPerBook, Key.rememberSpeedPerBook) } }
-    var defaultSpeed: Double { didSet { store(defaultSpeed, Key.defaultSpeed) } }
-    var scrubberScope: ScrubberScope { didSet { store(scrubberScope.rawValue, Key.scrubberScope) } }
+    var skipBackInterval = 15 { didSet { store(skipBackInterval, Key.skipBack) } }
+    var skipForwardInterval = 30 { didSet { store(skipForwardInterval, Key.skipForward) } }
+    var smartRewind = true { didSet { store(smartRewind, Key.smartRewind) } }
+    var rememberSpeedPerBook = true { didSet { store(rememberSpeedPerBook, Key.rememberSpeedPerBook) } }
+    var defaultSpeed = 1.0 { didSet { store(defaultSpeed, Key.defaultSpeed) } }
+    var scrubberScope: ScrubberScope = .chapter { didSet { store(scrubberScope.rawValue, Key.scrubberScope) } }
     /// Show time left and lengths as they will take at the playback speed.
-    var speedAdjustedTime: Bool { didSet { store(speedAdjustedTime, Key.speedAdjustedTime) } }
-    var continueToNextInSeries: Bool { didSet { store(continueToNextInSeries, Key.continueSeries) } }
+    var speedAdjustedTime = false { didSet { store(speedAdjustedTime, Key.speedAdjustedTime) } }
+    var continueToNextInSeries = true { didSet { store(continueToNextInSeries, Key.continueSeries) } }
     /// Resume the last book when CarPlay connects.
-    var resumeOnCarPlay: Bool { didSet { store(resumeOnCarPlay, Key.resumeOnCarPlay) } }
+    var resumeOnCarPlay = false { didSet { store(resumeOnCarPlay, Key.resumeOnCarPlay) } }
 
     // Lock screen and remotes
-    var lockScreenScrubbing: Bool { didSet { store(lockScreenScrubbing, Key.lockScreenScrubbing) } }
-    var lockScreenButtons: LockScreenButtons { didSet { store(lockScreenButtons.rawValue, Key.lockScreenButtons) } }
-    var headphonePresses: HeadphonePresses { didSet { store(headphonePresses.rawValue, Key.headphonePresses) } }
+    var lockScreenScrubbing = false { didSet { store(lockScreenScrubbing, Key.lockScreenScrubbing) } }
+    var lockScreenButtons: LockScreenButtons = .skip { didSet { store(lockScreenButtons.rawValue, Key.lockScreenButtons) } }
+    var headphonePresses: HeadphonePresses = .skip { didSet { store(headphonePresses.rawValue, Key.headphonePresses) } }
     /// The master switch: lock screen, Control Center, CarPlay and remotes
     /// offer play/pause only.
-    var limitLockScreenControls: Bool { didSet { store(limitLockScreenControls, Key.limitLockScreenControls) } }
+    var limitLockScreenControls = false { didSet { store(limitLockScreenControls, Key.limitLockScreenControls) } }
 
     // Downloads
-    var autoDownload: Bool { didSet { store(autoDownload, Key.autoDownload) } }
-    var nextInSeriesDownload: NextInSeriesDownload { didSet { store(nextInSeriesDownload.rawValue, Key.nextInSeriesDownload) } }
-    var downloadOverCellular: Bool { didSet { store(downloadOverCellular, Key.downloadCellular) } }
-    var removeFinished: RemoveFinished { didSet { store(removeFinished.rawValue, Key.removeFinished) } }
+    var autoDownload = true { didSet { store(autoDownload, Key.autoDownload) } }
+    var nextInSeriesDownload: NextInSeriesDownload = .off { didSet { store(nextInSeriesDownload.rawValue, Key.nextInSeriesDownload) } }
+    var downloadOverCellular = false { didSet { store(downloadOverCellular, Key.downloadCellular) } }
+    var removeFinished: RemoveFinished = .afterOneDay { didSet { store(removeFinished.rawValue, Key.removeFinished) } }
 
     // Sleep timer
-    var sleepTimerMinutes: Int { didSet { store(sleepTimerMinutes, Key.sleepMinutes) } }
-    var sleepTimerFade: Bool { didSet { store(sleepTimerFade, Key.sleepFade) } }
-    var shakeToExtend: Bool { didSet { store(shakeToExtend, Key.shakeToExtend) } }
-    var sleepChime: Bool { didSet { store(sleepChime, Key.sleepChime) } }
+    var sleepTimerMinutes = 30 { didSet { store(sleepTimerMinutes, Key.sleepMinutes) } }
+    var sleepTimerFade = true { didSet { store(sleepTimerFade, Key.sleepFade) } }
+    var shakeToExtend = true { didSet { store(shakeToExtend, Key.shakeToExtend) } }
+    var sleepChime = false { didSet { store(sleepChime, Key.sleepChime) } }
     /// Seconds to go back, beyond where the fade began, when the timer
     /// stops playback. Zero is "Fade Only".
-    var sleepRewind: Int { didSet { store(sleepRewind, Key.sleepRewind) } }
+    var sleepRewind = 0 { didSet { store(sleepRewind, Key.sleepRewind) } }
     static let sleepRewindOptions: [Int] = [0, 60, 120, 300, 600]
-    var autoSleepTimer: Bool { didSet { store(autoSleepTimer, Key.autoSleep) } }
+    var autoSleepTimer = false { didSet { store(autoSleepTimer, Key.autoSleep) } }
     /// Minutes after midnight.
-    var autoSleepStart: Int { didSet { store(autoSleepStart, Key.autoSleepStart) } }
-    var autoSleepEnd: Int { didSet { store(autoSleepEnd, Key.autoSleepEnd) } }
+    var autoSleepStart = 22 * 60 { didSet { store(autoSleepStart, Key.autoSleepStart) } }
+    var autoSleepEnd = 6 * 60 { didSet { store(autoSleepEnd, Key.autoSleepEnd) } }
+
+    @MainActor
+    private struct Setting {
+        let key: String
+        let synced: Bool
+        let load: @MainActor (SettingsStore, UserDefaults) -> Void
+
+        init<Value: Equatable>(
+            _ path: ReferenceWritableKeyPath<SettingsStore, Value>,
+            _ key: String,
+            fallback: Value,
+            synced: Bool = true,
+            read: @escaping @MainActor (UserDefaults, String) -> Value?
+        ) {
+            self.key = key
+            self.synced = synced
+            self.load = { store, defaults in
+                let value = read(defaults, key) ?? fallback
+                if store[keyPath: path] != value { store[keyPath: path] = value }
+            }
+        }
+
+        init(_ path: ReferenceWritableKeyPath<SettingsStore, Bool>, _ key: String, _ fallback: Bool, synced: Bool = true) {
+            self.init(path, key, fallback: fallback, synced: synced) { $0.object(forKey: $1) as? Bool }
+        }
+
+        init(_ path: ReferenceWritableKeyPath<SettingsStore, Int>, _ key: String, _ fallback: Int, synced: Bool = true) {
+            self.init(path, key, fallback: fallback, synced: synced) { $0.object(forKey: $1) as? Int }
+        }
+
+        init(_ path: ReferenceWritableKeyPath<SettingsStore, String>, _ key: String, _ fallback: String, synced: Bool = true) {
+            self.init(path, key, fallback: fallback, synced: synced) { $0.string(forKey: $1) }
+        }
+
+        init<Value: RawRepresentable>(
+            _ path: ReferenceWritableKeyPath<SettingsStore, Value>,
+            _ key: String,
+            _ fallback: Value,
+            synced: Bool = true
+        ) where Value.RawValue == String, Value: Equatable, Value: Sendable {
+            self.init(path, key, fallback: fallback, synced: synced) { defaults, key in
+                guard let raw = defaults.string(forKey: key) else { return nil }
+                return Value(rawValue: raw)
+            }
+        }
+    }
+
+    @MainActor
+    private static let all: [Setting] = [
+        Setting(\.appearance, Key.appearance, .system),
+        Setting(\.lightThemeID, Key.lightTheme, Theme.systemID),
+        Setting(\.darkThemeID, Key.darkTheme, Theme.systemID),
+        Setting(\.fontChoice, Key.fontChoice, .standard),
+        Setting(\.homeLayout, Key.homeLayout, fallback: .standard) {
+            $0.data(forKey: $1).flatMap { try? JSONDecoder().decode(HomeLayout.self, from: $0) }
+        },
+        Setting(\.homeShowsFinished, Key.homeShowsFinished, false),
+        Setting(\.homeShowsList, Key.homeShowsList, false),
+        Setting(\.skipBackInterval, Key.skipBack, 15),
+        Setting(\.skipForwardInterval, Key.skipForward, 30),
+        Setting(\.smartRewind, Key.smartRewind, true),
+        Setting(\.rememberSpeedPerBook, Key.rememberSpeedPerBook, true),
+        Setting(\.defaultSpeed, Key.defaultSpeed, fallback: 1.0) {
+            PlaybackSpeed.clamp($0.object(forKey: $1) as? Double ?? 1.0)
+        },
+        Setting(\.scrubberScope, Key.scrubberScope, .chapter),
+        Setting(\.speedAdjustedTime, Key.speedAdjustedTime, false),
+        Setting(\.continueToNextInSeries, Key.continueSeries, true),
+        Setting(\.resumeOnCarPlay, Key.resumeOnCarPlay, false),
+        Setting(\.lockScreenScrubbing, Key.lockScreenScrubbing, false),
+        Setting(\.lockScreenButtons, Key.lockScreenButtons, .skip),
+        Setting(\.headphonePresses, Key.headphonePresses, .skip),
+        Setting(\.limitLockScreenControls, Key.limitLockScreenControls, false),
+        Setting(\.autoDownload, Key.autoDownload, true, synced: false),
+        Setting(\.nextInSeriesDownload, Key.nextInSeriesDownload, .off, synced: false),
+        Setting(\.downloadOverCellular, Key.downloadCellular, false, synced: false),
+        Setting(\.removeFinished, Key.removeFinished, .afterOneDay, synced: false),
+        Setting(\.sleepTimerMinutes, Key.sleepMinutes, 30),
+        Setting(\.sleepTimerFade, Key.sleepFade, true),
+        Setting(\.sleepChime, Key.sleepChime, false),
+        Setting(\.sleepRewind, Key.sleepRewind, fallback: 0) {
+            let value = $0.object(forKey: $1) as? Int ?? 0
+            return SettingsStore.sleepRewindOptions.contains(value) ? value : 0
+        },
+        Setting(\.shakeToExtend, Key.shakeToExtend, true),
+        Setting(\.autoSleepTimer, Key.autoSleep, false),
+        Setting(\.autoSleepStart, Key.autoSleepStart, 22 * 60),
+        Setting(\.autoSleepEnd, Key.autoSleepEnd, 6 * 60),
+    ]
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        func int(_ key: String, _ fallback: Int) -> Int { defaults.object(forKey: key) as? Int ?? fallback }
-        func bool(_ key: String, _ fallback: Bool) -> Bool { defaults.object(forKey: key) as? Bool ?? fallback }
-        func double(_ key: String, _ fallback: Double) -> Double { defaults.object(forKey: key) as? Double ?? fallback }
-        func string(_ key: String) -> String? { defaults.string(forKey: key) }
+        loadFromDefaults()
+        applyFontChoice(fontChoice)
+    }
 
-        appearance = string(Key.appearance).flatMap(AppearanceMode.init(rawValue:)) ?? .system
-        lightThemeID = string(Key.lightTheme) ?? Theme.systemID
-        darkThemeID = string(Key.darkTheme) ?? Theme.systemID
-        let storedFont = string(Key.fontChoice).flatMap(FontChoice.init(rawValue:)) ?? .standard
-        fontChoice = storedFont
-        // didSet does not run in init.
-        AppFontState.shared.face = storedFont.faceNames.first
-        homeLayout = defaults.data(forKey: Key.homeLayout).flatMap { try? JSONDecoder().decode(HomeLayout.self, from: $0) } ?? .standard
-        homeShowsFinished = bool(Key.homeShowsFinished, false)
-        homeShowsList = bool(Key.homeShowsList, false)
-        skipBackInterval = int(Key.skipBack, 15)
-        skipForwardInterval = int(Key.skipForward, 30)
-        smartRewind = bool(Key.smartRewind, true)
-        rememberSpeedPerBook = bool(Key.rememberSpeedPerBook, true)
-        defaultSpeed = PlaybackSpeed.clamp(double(Key.defaultSpeed, 1.0))
-        scrubberScope = string(Key.scrubberScope).flatMap(ScrubberScope.init(rawValue:)) ?? .chapter
-        speedAdjustedTime = bool(Key.speedAdjustedTime, false)
-        continueToNextInSeries = bool(Key.continueSeries, true)
-        resumeOnCarPlay = bool(Key.resumeOnCarPlay, false)
-        lockScreenScrubbing = bool(Key.lockScreenScrubbing, false)
-        lockScreenButtons = string(Key.lockScreenButtons).flatMap(LockScreenButtons.init(rawValue:)) ?? .skip
-        headphonePresses = string(Key.headphonePresses).flatMap(HeadphonePresses.init(rawValue:)) ?? .skip
-        limitLockScreenControls = bool(Key.limitLockScreenControls, false)
-        autoDownload = bool(Key.autoDownload, true)
-        nextInSeriesDownload = string(Key.nextInSeriesDownload).flatMap(NextInSeriesDownload.init(rawValue:)) ?? .off
-        downloadOverCellular = bool(Key.downloadCellular, false)
-        removeFinished = string(Key.removeFinished).flatMap(RemoveFinished.init(rawValue:)) ?? .afterOneDay
-        sleepTimerMinutes = int(Key.sleepMinutes, 30)
-        sleepTimerFade = bool(Key.sleepFade, true)
-        sleepChime = bool(Key.sleepChime, false)
-        sleepRewind = Self.sleepRewindOptions.contains(int(Key.sleepRewind, 0)) ? int(Key.sleepRewind, 0) : 0
-        shakeToExtend = bool(Key.shakeToExtend, true)
-        autoSleepTimer = bool(Key.autoSleep, false)
-        autoSleepStart = int(Key.autoSleepStart, 22 * 60)
-        autoSleepEnd = int(Key.autoSleepEnd, 6 * 60)
+    private func applyFontChoice(_ choice: FontChoice) {
+        fontRequestTask?.cancel()
+        fontRequestTask = nil
+        guard let face = choice.regularFaceName else {
+            AppFontState.shared.face = nil
+            return
+        }
+        if OnDemandFonts.shared.registerIfCached(choice) {
+            AppFontState.shared.face = face
+            return
+        }
+        AppFontState.shared.face = nil
+        fontRequestTask = Task { [weak self] in
+            let installed = await OnDemandFonts.shared.request(choice)
+            guard let self, !Task.isCancelled, installed, self.fontChoice == choice else { return }
+            AppFontState.shared.face = face
+        }
+    }
+
+    private func loadFromDefaults() {
+        isReloading = true
+        for setting in Self.all { setting.load(self, defaults) }
+        isReloading = false
     }
 
     private func store(_ value: Any, _ key: String) {
@@ -189,55 +267,15 @@ final class SettingsStore {
     /// than this store changed them (settings arriving from another
     /// device), and applies the result once.
     func reload() {
-        let fresh = SettingsStore(defaults: defaults)
-        isReloading = true
-        if appearance != fresh.appearance { appearance = fresh.appearance }
-        if lightThemeID != fresh.lightThemeID { lightThemeID = fresh.lightThemeID }
-        if darkThemeID != fresh.darkThemeID { darkThemeID = fresh.darkThemeID }
-        if fontChoice != fresh.fontChoice { fontChoice = fresh.fontChoice }
-        if homeLayout != fresh.homeLayout { homeLayout = fresh.homeLayout }
-        if homeShowsFinished != fresh.homeShowsFinished { homeShowsFinished = fresh.homeShowsFinished }
-        if homeShowsList != fresh.homeShowsList { homeShowsList = fresh.homeShowsList }
-        if skipBackInterval != fresh.skipBackInterval { skipBackInterval = fresh.skipBackInterval }
-        if skipForwardInterval != fresh.skipForwardInterval { skipForwardInterval = fresh.skipForwardInterval }
-        if smartRewind != fresh.smartRewind { smartRewind = fresh.smartRewind }
-        if rememberSpeedPerBook != fresh.rememberSpeedPerBook { rememberSpeedPerBook = fresh.rememberSpeedPerBook }
-        if defaultSpeed != fresh.defaultSpeed { defaultSpeed = fresh.defaultSpeed }
-        if scrubberScope != fresh.scrubberScope { scrubberScope = fresh.scrubberScope }
-        if speedAdjustedTime != fresh.speedAdjustedTime { speedAdjustedTime = fresh.speedAdjustedTime }
-        if continueToNextInSeries != fresh.continueToNextInSeries { continueToNextInSeries = fresh.continueToNextInSeries }
-        if resumeOnCarPlay != fresh.resumeOnCarPlay { resumeOnCarPlay = fresh.resumeOnCarPlay }
-        if lockScreenScrubbing != fresh.lockScreenScrubbing { lockScreenScrubbing = fresh.lockScreenScrubbing }
-        if lockScreenButtons != fresh.lockScreenButtons { lockScreenButtons = fresh.lockScreenButtons }
-        if headphonePresses != fresh.headphonePresses { headphonePresses = fresh.headphonePresses }
-        if limitLockScreenControls != fresh.limitLockScreenControls { limitLockScreenControls = fresh.limitLockScreenControls }
-        if autoDownload != fresh.autoDownload { autoDownload = fresh.autoDownload }
-        if nextInSeriesDownload != fresh.nextInSeriesDownload { nextInSeriesDownload = fresh.nextInSeriesDownload }
-        if downloadOverCellular != fresh.downloadOverCellular { downloadOverCellular = fresh.downloadOverCellular }
-        if removeFinished != fresh.removeFinished { removeFinished = fresh.removeFinished }
-        if sleepTimerMinutes != fresh.sleepTimerMinutes { sleepTimerMinutes = fresh.sleepTimerMinutes }
-        if sleepTimerFade != fresh.sleepTimerFade { sleepTimerFade = fresh.sleepTimerFade }
-        if shakeToExtend != fresh.shakeToExtend { shakeToExtend = fresh.shakeToExtend }
-        if sleepChime != fresh.sleepChime { sleepChime = fresh.sleepChime }
-        if sleepRewind != fresh.sleepRewind { sleepRewind = fresh.sleepRewind }
-        if autoSleepTimer != fresh.autoSleepTimer { autoSleepTimer = fresh.autoSleepTimer }
-        if autoSleepStart != fresh.autoSleepStart { autoSleepStart = fresh.autoSleepStart }
-        if autoSleepEnd != fresh.autoSleepEnd { autoSleepEnd = fresh.autoSleepEnd }
-        isReloading = false
+        loadFromDefaults()
+        applyFontChoice(fontChoice)
         onChange?()
     }
 
     /// The settings that follow the listener to their other devices. Not
     /// the download settings: what to download, over which connection and
     /// when to remove it are about this device's storage and data plan.
-    static let syncedKeys: [String] = [
-        Key.skipBack, Key.skipForward, Key.smartRewind, Key.rememberSpeedPerBook, Key.defaultSpeed, Key.scrubberScope,
-        Key.speedAdjustedTime, Key.continueSeries, Key.resumeOnCarPlay, Key.lockScreenScrubbing, Key.lockScreenButtons,
-        Key.headphonePresses, Key.limitLockScreenControls,
-        Key.sleepMinutes, Key.sleepFade, Key.sleepChime, Key.sleepRewind, Key.shakeToExtend, Key.autoSleep,
-        Key.autoSleepStart, Key.autoSleepEnd, Key.appearance, Key.lightTheme, Key.darkTheme, Key.fontChoice,
-        Key.homeLayout, Key.homeShowsFinished, Key.homeShowsList,
-    ]
+    static let syncedKeys: [String] = all.filter(\.synced).map(\.key)
 
     /// A text dump for the diagnostics export: setting names and values
     /// only, nothing identifying.

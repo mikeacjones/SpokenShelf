@@ -86,17 +86,25 @@ public struct WatchShelf: Codable, Equatable, Sendable {
     /// books from the end, until it fits. The watch asks for nothing it
     /// was not sent, so a shelf that had to shrink only shows less.
     public func fitting(bytes: Int = WatchShelf.byteBudget) -> WatchShelf {
+        fittingEncoded(bytes: bytes, using: JSONEncoder()).shelf
+    }
+
+    func fittingEncoded(bytes: Int = WatchShelf.byteBudget, using encoder: JSONEncoder) -> (shelf: WatchShelf, data: Data?) {
         var shelf = self
-        func size() -> Int { (try? JSONEncoder().encode(shelf).count) ?? 0 }
+        var encoded = try? encoder.encode(shelf)
         var index = shelf.books.count - 1
-        while size() > bytes, index >= 0 {
-            shelf.books[index].chapters = []
+        while let data = encoded, data.count > bytes, index >= 0 {
+            if !shelf.books[index].chapters.isEmpty {
+                shelf.books[index].chapters = []
+                encoded = try? encoder.encode(shelf)
+            }
             index -= 1
         }
-        while size() > bytes, shelf.books.count > 1 {
+        while let data = encoded, data.count > bytes, shelf.books.count > 1 {
             shelf.books.removeLast()
+            encoded = try? encoder.encode(shelf)
         }
-        return shelf
+        return (shelf, encoded)
     }
 }
 
@@ -406,5 +414,18 @@ enum WatchLinkFileName {
     /// The book a cover file belongs to, or nil for any other file.
     static func coverBookID(_ name: String) -> String? {
         name.hasPrefix(coverPrefix) ? String(name.dropFirst(coverPrefix.count)) : nil
+    }
+}
+
+extension PhonePlayerState.SleepTimer {
+    /// A player's own timer as the watch shows one: the phone's, sent
+    /// over the link, or that of the watch's own player.
+    public init(_ mode: ShelfCore.SleepTimer.Mode) {
+        self = switch mode {
+        case .off: .off
+        case .duration(let deadline, _): .until(deadline)
+        case .chapters: .endOfChapter
+        case .endOfBook: .endOfBook
+        }
     }
 }

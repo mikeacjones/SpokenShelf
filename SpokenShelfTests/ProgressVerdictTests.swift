@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import ShelfCore
 
 /// Each situation that the rule for whose place in a book stands tells

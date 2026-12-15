@@ -1,6 +1,19 @@
 import ShelfCore
 import SwiftUI
 import TipKit
+import ShelfPhoneCore
+
+/// Every disclosure on Book Detail lives in one hoisted value on
+/// `BookDetailView` rather than in child sections, so live Split View
+/// resizes and iPhone Duo folds across 760pt preserve state 1:1.
+struct BookDetailDisclosures: Equatable {
+    var description = false
+    var chapters = false
+    var authors = false
+    var narrators = false
+    var genres = false
+    var tags = false
+}
 
 /// Everything visible on first appearance comes from the cache; the
 /// expanded item fills chapters and file details and is then cached.
@@ -14,7 +27,12 @@ struct BookDetailView: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(UpNextQueue.self) private var queue
     @State private var details: ItemDetails?
-    @State private var descriptionExpanded = false
+    @State private var disclosures: BookDetailDisclosures
+
+    init(itemID: String, initialDisclosures: BookDetailDisclosures = .init()) {
+        self.itemID = itemID
+        _disclosures = State(initialValue: initialDisclosures)
+    }
 
     var body: some View {
         if let item = cache.book(id: itemID) ?? model.downloads.cachedItem(for: itemID) {
@@ -27,40 +45,38 @@ struct BookDetailView: View {
     }
 
     private func content(_ item: LibraryItem) -> some View {
-        let finished = cache.progress(for: item.id)?.isFinished == true
-        return ScrollView {
-            // Each kind of thing is its own panel, so the page reads as a
-            // few blocks instead of one run of text.
-            VStack(alignment: .leading, spacing: Spacing.l) {
-                Header(item: item)
-                PrimaryActions(item: item)
-                if let description = item.description?.htmlStripped, !description.isEmpty {
-                    VStack(alignment: .leading, spacing: Spacing.xs) {
-                        SectionHeader(title: "About")
-                        Text(description)
-                            .font(.subheadline)
-                            .themedText()
-                            .lineLimit(descriptionExpanded ? nil : 4)
-                        Button(descriptionExpanded ? "Less" : "More") {
-                            withAnimation { descriptionExpanded.toggle() }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .accessibilityLabel(descriptionExpanded ? "Show less of the description" : "Show the full description")
+        // Each kind of thing is its own panel, so the page reads as a few
+        // blocks instead of one run of text. Wide, the cover, the buttons
+        // and the facts stay beside the rest as it scrolls.
+        DetailScroll { columns, viewport in
+            if columns.isTwoColumn {
+                DetailSplit(columns: columns, viewport: viewport) {
+                    VStack(alignment: .leading, spacing: Spacing.l) {
+                        HeroCover(item: item, side: columns.heroCover)
+                        PrimaryActions(item: item)
+                        DetailsFooter(item: item, details: details)
                     }
-                    .card()
+                } trailing: {
+                    VStack(alignment: .leading, spacing: Spacing.l) {
+                        Masthead(item: item, centered: false, authorsExpanded: $disclosures.authors, narratorsExpanded: $disclosures.narrators)
+                        sections(item, columns)
+                    }
                 }
-                ChapterSection(item: item, chapters: chapters(for: item))
-                BookmarkSection(item: item)
-                SeriesSection(item: item)
-                LabelSection(title: "Genres", names: item.shownGenres, hint: "Shows books in this genre") { model.show(.genre($0)) }
-                LabelSection(title: "Tags", names: item.shownTags, hint: "Shows books with this tag") { model.show(.tag($0)) }
-                DetailsFooter(item: item, details: details)
+            } else {
+                VStack(alignment: .leading, spacing: Spacing.l) {
+                    VStack(alignment: .center, spacing: Spacing.l) {
+                        HeroCover(item: item, side: columns.heroCover)
+                        Masthead(item: item, centered: true, authorsExpanded: $disclosures.authors, narratorsExpanded: $disclosures.narrators)
+                    }
+                    .frame(maxWidth: .infinity)
+                    PrimaryActions(item: item)
+                        .frame(maxWidth: columns.primaryActionsMaxWidth ?? .infinity)
+                        .frame(maxWidth: .infinity)
+                    sections(item, columns)
+                    DetailsFooter(item: item, details: details)
+                }
+                .detailSingleColumn(columns)
             }
-            .padding()
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -85,6 +101,32 @@ struct BookDetailView: View {
         }
     }
 
+    /// About through Tags: the main column when wide, under the buttons
+    /// otherwise.
+    @ViewBuilder
+    private func sections(_ item: LibraryItem, _ columns: DetailColumns) -> some View {
+        if let description = item.description?.htmlStripped, !description.isEmpty {
+            AboutCard(text: description, lineLimit: columns.aboutLineLimit, expanded: $disclosures.description)
+        }
+        ChapterSection(item: item, chapters: chapters(for: item), preview: columns.chapterPreview, showAll: $disclosures.chapters)
+        BookmarkSection(item: item)
+        SeriesSection(item: item, coverCap: columns.seriesShelfCover, singleColumnMargin: columns.margin)
+        let genres = LabelSection(title: "Genres", names: item.shownGenres, hint: "Shows books in this genre",
+                                  showsAll: $disclosures.genres) { model.show(.genre($0)) }
+        let tags = LabelSection(title: "Tags", names: item.shownTags, hint: "Shows books with this tag",
+                                showsAll: $disclosures.tags) { model.show(.tag($0)) }
+        if columns.pairsLabels(genres: item.shownGenres.count, tags: item.shownTags.count) {
+            HStack(alignment: .top, spacing: Spacing.l) {
+                genres
+                tags
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            genres
+            tags
+        }
+    }
+
     private func chapters(for item: LibraryItem) -> [BookChapter] {
         if player.loadedItem?.id == item.id, !player.chapters.isEmpty { return player.chapters }
         if let details, !details.chapters.isEmpty { return details.chapters }
@@ -101,47 +143,64 @@ struct BookDetailView: View {
     }
 }
 
-private struct Header: View {
+private struct HeroCover: View {
     let item: LibraryItem
+    let side: CGFloat
+
+    var body: some View {
+        CoverImage(url: LibraryService.coverURL(for: item), title: item.title, cornerRadius: Radius.coverLarge)
+            .frame(maxWidth: side)
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Cover: \(item.title)")
+            .accessibilityAddTraits(.isImage)
+    }
+}
+
+/// Title, subtitle, who wrote and reads it, and its series: centred under
+/// the cover in one column, at the leading edge of the main column in two.
+private struct Masthead: View {
+    let item: LibraryItem
+    let centered: Bool
+    @Binding var authorsExpanded: Bool
+    @Binding var narratorsExpanded: Bool
     @Environment(AppModel.self) private var model
     @Environment(LibraryCache.self) private var cache
 
     var body: some View {
-        VStack(alignment: .center, spacing: Spacing.l) {
-            CoverImage(url: LibraryService.coverURL(for: item), title: item.title, cornerRadius: Radius.coverLarge)
-                .frame(maxWidth: CoverSize.hero)
-                .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
-            // The links are 44 points tall to be tappable; no extra space
-            // between them, or the three lines drift apart.
-            VStack(spacing: 0) {
-                Text(item.title)
-                    .font(.title2.weight(.bold))
-                    .themedText()
-                    .multilineTextAlignment(.center)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilitySortPriority(10)
-                if let subtitle = item.subtitle {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .padding(.top, Spacing.xs)
-                }
-                PeopleLinks(names: item.authorName, prefix: "", route: Route.author)
-                    .accessibilitySortPriority(9)
-                if let narrator = item.narratorName {
-                    PeopleLinks(names: narrator, prefix: "Narrated by ", route: Route.narrator)
-                        .accessibilitySortPriority(8)
-                }
-                ForEach(seriesLinks, id: \.0.id) { series, sequence in
-                    Button {
-                        model.show(.series(series.id))
-                    } label: {
-                        Text(sequence.map { "\(series.name), book \($0)" } ?? series.name)
-                            .font(.subheadline)
-                    }
-                    .accessibilitySortPriority(7)
-                }
+        let alignment: TextAlignment = centered ? .center : .leading
+        // The links are 44 points tall to be tappable; no extra space
+        // between them, or the three lines drift apart.
+        VStack(alignment: centered ? .center : .leading, spacing: 0) {
+            Text(item.title)
+                .font(.title2.weight(.bold))
+                .themedText()
+                .multilineTextAlignment(alignment)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilitySortPriority(10)
+            if let subtitle = item.subtitle {
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(alignment)
+                    .padding(.top, Spacing.xs)
             }
-            .frame(maxWidth: .infinity)
+            PeopleLinks(names: item.authorName, prefix: "", route: Route.author, centered: centered, showsAll: $authorsExpanded)
+                .accessibilitySortPriority(9)
+            if let narrator = item.narratorName {
+                PeopleLinks(names: narrator, prefix: "Narrated by ", route: Route.narrator, centered: centered, showsAll: $narratorsExpanded)
+                    .accessibilitySortPriority(8)
+            }
+            ForEach(seriesLinks, id: \.0.id) { series, sequence in
+                Button {
+                    model.show(.series(series.id))
+                } label: {
+                    Text(sequence.map { "\(series.name), book \($0)" } ?? series.name)
+                        .font(.subheadline)
+                        .multilineTextAlignment(alignment)
+                        .detailLinkTarget()
+                }
+                .accessibilitySortPriority(7)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }
 
     private var seriesLinks: [(SeriesEntry, String?)] {
@@ -156,8 +215,9 @@ private struct PeopleLinks: View {
     let names: String
     let prefix: String
     let route: (String) -> Route
+    var centered = true
+    @Binding var showsAll: Bool
     @Environment(AppModel.self) private var model
-    @State private var showsAll = false
 
     /// Names shown before "and N more": a full-cast recording can list a
     /// dozen narrators.
@@ -170,20 +230,24 @@ private struct PeopleLinks: View {
         let shown = collapses ? Array(list.prefix(Self.collapsedCount)) : list
         // Wraps onto as many centred lines as the names need; a name is
         // never cut short to fit beside the others.
-        CenteredFlow(spacing: Spacing.s) {
+        CenteredFlow(spacing: Spacing.s, centered: centered) {
             if !prefix.isEmpty { Text(prefix).foregroundStyle(.secondary).frame(minHeight: 44) }
             ForEach(shown, id: \.self) { name in
-                Button(name) { model.show(route(name)) }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("\(prefix)\(name)")
+                Button {
+                    model.show(route(name))
+                } label: {
+                    Text(name)
+                        .detailLinkTarget()
+                }
+                .accessibilityLabel("\(prefix)\(name)")
             }
             if collapses {
-                Button("and \(list.count - shown.count) more") {
+                Button {
                     withAnimation { showsAll = true }
+                } label: {
+                    Text("and \(list.count - shown.count) more")
+                        .detailLinkTarget()
                 }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Show \(list.count - shown.count) more")
                 .accessibilityIdentifier("detail.morePeople")
@@ -543,14 +607,16 @@ private struct DownloadButton<Actions: View>: View {
 private struct ChapterSection: View {
     let item: LibraryItem
     let chapters: [BookChapter]
+    /// Chapters listed before "Show All".
+    let preview: Int
+    @Binding var showAll: Bool
     @Environment(AppModel.self) private var model
     @Environment(PlayerEngine.self) private var player
-    @State private var showAll = false
 
     var body: some View {
         if !chapters.isEmpty {
             let current = player.loadedItem?.id == item.id ? player.currentChapterIndex : nil
-            let shown = showAll ? chapters : Array(chapters.prefix(8))
+            let shown = showAll ? chapters : Array(chapters.prefix(preview))
             VStack(alignment: .leading, spacing: 0) {
                 SectionHeader(title: "Chapters", detail: "\(chapters.count)")
                 ForEach(Array(shown.enumerated()), id: \.element.id) { index, chapter in
@@ -582,15 +648,23 @@ private struct ChapterSection: View {
                         .themedText()
                     }
                     .buttonStyle(.plain)
+                    .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("\(chapter.title), \(TimeFormat.spoken(chapter.duration))\(index == current ? ", current chapter" : "")")
                     .accessibilityHint("Plays from this chapter")
                 }
-                if chapters.count > 8 {
+                if chapters.count > preview {
                     Divider()
-                    Button(showAll ? "Show Fewer" : "Show All \(chapters.count) Chapters") { showAll.toggle() }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                    Button {
+                        showAll.toggle()
+                    } label: {
+                        Text(showAll ? "Show Fewer" : "Show All \(chapters.count) Chapters")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(.interaction, Rectangle())
+                            .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+                            .hoverEffect(.highlight)
+                    }
                 }
             }
             .card()
@@ -642,6 +716,8 @@ private struct BookmarkSection: View {
                         .themedText()
                     }
                     .buttonStyle(.plain)
+                    .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+                    .hoverEffect(.highlight)
                     .accessibilityHint("Plays from this bookmark")
                 }
             }
@@ -652,6 +728,10 @@ private struct BookmarkSection: View {
 
 private struct SeriesSection: View {
     let item: LibraryItem
+    /// In two columns: the covers' width, and the shelf kept inside the
+    /// main column. Otherwise Home's shelf, out to the page's edges.
+    let coverCap: CGFloat?
+    let singleColumnMargin: CGFloat
     @Environment(LibraryCache.self) private var cache
 
     var body: some View {
@@ -661,8 +741,8 @@ private struct SeriesSection: View {
             .filter { $0 != item.id }
             .compactMap { cache.book(id: $0) }
         if !others.isEmpty {
-            Shelf(title: "More in the Series", items: others, id: "series")
-                .padding(.horizontal, -Spacing.l)
+            Shelf(title: "More in the Series", items: others, id: "series", coverWidth: coverCap)
+                .padding(.horizontal, coverCap == nil ? -singleColumnMargin : 0)
         }
     }
 }
@@ -673,8 +753,8 @@ private struct LabelSection: View {
     let title: String
     let names: [String]
     let hint: String
+    @Binding var showsAll: Bool
     let show: (String) -> Void
-    @State private var showsAll = false
 
     /// Chips shown before "N more", collapsed as `PeopleLinks` does.
     static let collapsedCount = 6
@@ -692,26 +772,82 @@ private struct LabelSection: View {
                             .buttonBorderShape(.capsule)
                             .controlSize(.small)
                             .lineLimit(1)
+                            .contentShape(.hoverEffect, Capsule())
                             .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            .contentShape(.interaction, Rectangle())
                             .accessibilityHint(hint)
                     }
                     if collapses {
-                        Button("\(names.count - shown.count) more") {
+                        Button {
                             withAnimation { showsAll = true }
+                        } label: {
+                            Text("\(names.count - shown.count) more")
+                                .font(.subheadline)
+                                .detailLinkTarget()
                         }
-                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                         .accessibilityLabel("Show \(names.count - shown.count) more \(title.lowercased())")
                         .accessibilityIdentifier("detail.more\(title)")
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // Side by side, the two cards match heights.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .card()
         }
+    }
+}
+
+/// The description, collapsed to a few lines with "More" only when that
+/// cuts it short: the whole text and the collapsed lines are measured
+/// out of sight at the card's width and compared.
+struct AboutCard: View {
+    let text: String
+    let lineLimit: Int
+    @Binding var expanded: Bool
+    @State private var fullHeight: CGFloat = 0
+    @State private var collapsedHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            SectionHeader(title: "About")
+            Text(text)
+                .font(.subheadline)
+                .themedText()
+                .lineLimit(expanded ? nil : lineLimit)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        measured(Text(text).lineLimit(lineLimit)) { collapsedHeight = $0 }
+                        measured(Text(text)) { fullHeight = $0 }
+                    }
+                    .hidden()
+                    .accessibilityHidden(true)
+                }
+            if DetailColumns.truncates(fullHeight: fullHeight, collapsedHeight: collapsedHeight) {
+                Button {
+                    withAnimation { expanded.toggle() }
+                } label: {
+                    Text(expanded ? "Less" : "More")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.vertical, Spacing.xs)
+                        .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+                        .hoverEffect(.highlight)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(.interaction, Rectangle())
+                }
+                .accessibilityLabel(expanded ? "Show less of the description" : "Show the full description")
+                .accessibilityIdentifier("detail.aboutToggle")
+            }
+        }
+        .card()
+    }
+
+    private func measured(_ text: some View, _ height: @escaping (CGFloat) -> Void) -> some View {
+        text
+            .font(.subheadline)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height($0) }
     }
 }
 
@@ -754,5 +890,15 @@ extension AppModel {
             $0.currentTime = 0
             $0.lastUpdate = PlaybackProgressStore.nowMillis()
         }
+    }
+}
+
+private extension View {
+    func detailLinkTarget() -> some View {
+        padding(.vertical, Spacing.xs)
+            .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+            .hoverEffect(.highlight)
+            .frame(minHeight: 44)
+            .contentShape(.interaction, Rectangle())
     }
 }

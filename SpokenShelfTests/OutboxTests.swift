@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -205,7 +207,7 @@ final class OutboxTests: XCTestCase {
     func test_waitingChangesSurviveARelaunch() async {
         reachable = false
         let first = makeOutbox()
-        first.submit(.progress(itemID: "b", update: ProgressPatch(currentTime: 42, isFinished: false)))
+        first.submit(.progress(itemID: "b", update: MediaProgressUpdate(currentTime: 42, isFinished: false)))
         first.submit(.hideSeries(itemID: "series"))
 
         // A new outbox over the same database, as after the app restarts.

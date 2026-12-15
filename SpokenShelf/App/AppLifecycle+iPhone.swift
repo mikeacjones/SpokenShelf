@@ -1,5 +1,6 @@
 import ShelfCore
 import UIKit
+import ShelfPhoneCore
 
 extension AppLifecycle {
     /// The iPhone app's lifecycle, as `UIApplication` announces it.

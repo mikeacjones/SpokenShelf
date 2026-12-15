@@ -20,6 +20,7 @@ public final class DownloadStore {
     }
     @ObservationIgnored private var batchDepth = 0
     @ObservationIgnored private var needsPersist = false
+    @ObservationIgnored var completeIDs = Set<String>()
 
     public static let metadataFileName = "downloads.json"
 
@@ -79,7 +80,9 @@ public final class DownloadStore {
     }
 
     public func isComplete(_ id: String) -> Bool {
-        localTracks(for: id) != nil
+        guard let rec = records[id], rec.status == .completed else { return false }
+        if completeIDs.contains(id) { return true }
+        return localTracks(for: id) != nil
     }
 
     public func localURL(for part: DownloadPart) -> URL {
@@ -89,12 +92,19 @@ public final class DownloadStore {
     /// The book's downloaded files in playback order, or nil unless the
     /// download finished and every file is still on disk.
     public func localTracks(for id: String) -> [LocalTrack]? {
-        guard let rec = records[id], rec.status == .completed else { return nil }
+        guard let rec = records[id], rec.status == .completed else {
+            completeIDs.remove(id)
+            return nil
+        }
         let tracks = rec.resolvedParts.map {
             LocalTrack(url: localURL(for: $0), startOffset: $0.startOffset, duration: $0.duration)
         }
         let fm = FileManager.default
-        guard !tracks.isEmpty, tracks.allSatisfy({ fm.fileExists(atPath: $0.url.path) }) else { return nil }
+        guard !tracks.isEmpty, tracks.allSatisfy({ fm.fileExists(atPath: $0.url.path) }) else {
+            completeIDs.remove(id)
+            return nil
+        }
+        completeIDs.insert(id)
         return tracks
     }
 
@@ -106,7 +116,10 @@ public final class DownloadStore {
     /// arrive many times a second and aren't worth a disk write each.
     @discardableResult
     public func upsert(_ record: DownloadRecord, persist shouldPersist: Bool = true) -> DownloadRecord {
-        records[record.id] = record
+        completeIDs.remove(record.id)
+        if records[record.id] != record {
+            records[record.id] = record
+        }
         if shouldPersist { persist() }
         return record
     }
@@ -129,6 +142,7 @@ public final class DownloadStore {
     public func remove(ids: Set<String>) {
         // Records first: an interrupted delete leaves only files no record names, which sweepOrphans deletes.
         let gone = ids.compactMap { records.removeValue(forKey: $0) }
+        for id in ids { completeIDs.remove(id) }
         persist()
         for record in gone { removeFiles(for: record) }
         for id in ids { removeResumeData(recordID: id) }
@@ -138,7 +152,10 @@ public final class DownloadStore {
     /// has already removed or kept the files deliberately.
     public func dropRecords(_ ids: [String]) {
         guard !ids.isEmpty else { return }
-        for id in ids { records.removeValue(forKey: id) }
+        for id in ids {
+            records.removeValue(forKey: id)
+            completeIDs.remove(id)
+        }
         persist()
     }
 
@@ -206,23 +223,18 @@ public final class DownloadStore {
         // Record by record: one that cannot be read must not cost every
         // other download its record, and with it (at the next sweep for
         // files no record names) its audio.
-        guard let list = try? JSONDecoder().decode([Lenient].self, from: data) else {
+        guard let list = try? JSONDecoder().decode([Lenient<DownloadRecord>].self, from: data) else {
             // Not a list at all. Nothing is known about the files here,
             // so nothing may be swept away as an orphan.
             couldNotReadRecords = true
             return
         }
-        couldNotReadRecords = list.contains { $0.record == nil }
-        records = Dictionary(list.compactMap(\.record).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        couldNotReadRecords = list.contains { $0.value == nil }
+        records = Dictionary(list.compactMap(\.value).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         scrubTokensFromRemoteURLs()
     }
 
     /// True when the saved records could not all be read. Files on disk
     /// may then belong to a record that was lost, and are left alone.
     public private(set) var couldNotReadRecords = false
-
-    private struct Lenient: Decodable {
-        let record: DownloadRecord?
-        init(from decoder: Decoder) throws { record = try? DownloadRecord(from: decoder) }
-    }
 }

@@ -22,8 +22,8 @@ trap 'rm -rf "$work"' EXIT
 
 pp="https://archive.org/download/pride_and_prejudice_librivox/prideandprejudice_01-03_austen_64kb.mp3"
 
-# About 225 s of Pride and Prejudice, chapters 1-3.
-curl -sfL -r 1000-1799999 -o "$work/pride.mp3" "$pp"
+# About 120 s of Pride and Prejudice, chapters 1-3.
+curl -sfL -r 1000-960999 -o "$work/pride.mp3" "$pp"
 
 mkdir -p "$out"
 afconvert -f m4af -d aach -c 1 -b 16000 -s 0 "$work/pride.mp3" "$out/demo-audio-pride-and-prejudice.m4a"

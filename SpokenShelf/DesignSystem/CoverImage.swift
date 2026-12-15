@@ -1,6 +1,7 @@
 import ShelfCore
 import SwiftUI
 import UIKit
+import ShelfPhoneCore
 
 /// Builds cover URLs. Covers are served without authentication and resized
 /// by the server (`?width=&format=webp`), so a grid cell downloads a
@@ -34,6 +35,38 @@ enum CoverURL {
         return comps.url ?? url
     }
 
+    /// The requested `?width=` bucket of `url`, or `nil` for an unbucketed original URL.
+    static func width(of url: URL) -> Int? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "width" })?.value.flatMap(Int.init)
+    }
+
+    /// Smallest bucket `>= pixels`, or the largest bucket if above `1200`.
+    static func bucket(for pixels: CGFloat) -> Int {
+        let target = Int(ceil(max(pixels, 0)))
+        return buckets.first { $0 >= target } ?? buckets.last!
+    }
+
+    /// Siblings split into those with width `>= minWidth` (including unbucketed
+    /// originals, smallest-sufficient bucket first) and smaller buckets.
+    static func siblings(of url: URL, minWidth: Int) -> (largerOrEqual: [URL], smaller: [(url: URL, width: Int)]) {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return ([], []) }
+        let others = (comps.queryItems ?? []).filter { $0.name != "width" && $0.name != "format" }
+        var larger: [URL] = []
+        var smaller: [(URL, Int)] = []
+        for width in buckets where width >= minWidth {
+            comps.queryItems = others + [URLQueryItem(name: "width", value: String(width)), URLQueryItem(name: "format", value: "webp")]
+            if let candidate = comps.url, candidate != url { larger.append(candidate) }
+        }
+        comps.queryItems = others.isEmpty ? nil : others
+        if let plain = comps.url, plain != url { larger.append(plain) }
+        for width in buckets.reversed() where width < minWidth {
+            comps.queryItems = others + [URLQueryItem(name: "width", value: String(width)), URLQueryItem(name: "format", value: "webp")]
+            if let candidate = comps.url, candidate != url { smaller.append((candidate, width)) }
+        }
+        return (larger, smaller)
+    }
+
     /// The same cover at any other cached size, for offline fallback.
     static func siblings(of url: URL) -> [URL] {
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return [] }
@@ -44,7 +77,7 @@ enum CoverURL {
             if let candidate = comps.url, candidate != url { result.append(candidate) }
         }
         comps.queryItems = others.isEmpty ? nil : others
-        if let plain = comps.url { result.append(plain) }
+        if let plain = comps.url, plain != url { result.append(plain) }
         return result
     }
 }
@@ -64,8 +97,7 @@ struct CoverImage: View {
 
     var body: some View {
         GeometryReader { geo in
-            CoverContent(url: CoverURL.url(base: url, width: geo.size.width, scale: displayScale),
-                         title: title, pixelSize: geo.size.width * displayScale)
+            CoverContent(baseURL: url, width: geo.size.width, scale: displayScale, title: title)
         }
         .aspectRatio(CoverSize.aspect, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -79,6 +111,7 @@ struct CoverImage: View {
 }
 
 private struct CoverContent: View {
+    let baseURL: URL?
     let url: URL?
     let title: String
     let pixelSize: CGFloat
@@ -92,19 +125,22 @@ private struct CoverContent: View {
     /// stands in.
     static let patience: Duration = .milliseconds(300)
 
-    init(url: URL?, title: String, pixelSize: CGFloat) {
-        self.url = url
+    init(baseURL: URL?, width: CGFloat, scale: CGFloat, title: String) {
+        self.baseURL = baseURL
+        let resolved = width > 0 ? CoverURL.url(base: baseURL, width: width, scale: scale) : nil
+        self.url = resolved
         self.title = title
-        self.pixelSize = pixelSize
-        let hit = url.flatMap { CoverImageCache.shared.memoryHit($0) }
+        self.pixelSize = width * scale
+        let hit = resolved.flatMap { CoverImageCache.shared.memoryHit($0, maxPixel: width * scale) }
         _image = State(initialValue: hit)
-        _showsTitleCover = State(initialValue: url == nil || (hit == nil && url.map(CoverImageCache.shared.isKnownMissing) == true))
+        _showsTitleCover = State(initialValue: baseURL == nil || (hit == nil && resolved.map(CoverImageCache.shared.isKnownMissing) == true))
     }
 
     var body: some View {
+        let displayed = image ?? url.flatMap { CoverImageCache.shared.memoryHit($0, maxPixel: pixelSize) }
         ZStack {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+            if let displayed {
+                Image(uiImage: displayed).resizable().scaledToFill().transition(.opacity)
             } else if showsTitleCover {
                 TitleCover(title: title).transition(.opacity)
             } else {
@@ -112,8 +148,14 @@ private struct CoverContent: View {
             }
         }
         .task(id: url) {
-            guard let url else { image = nil; showsTitleCover = true; return }
-            if let hit = CoverImageCache.shared.memoryHit(url) {
+            guard let url else {
+                if baseURL == nil {
+                    image = nil
+                    showsTitleCover = true
+                }
+                return
+            }
+            if let hit = CoverImageCache.shared.memoryHit(url, maxPixel: pixelSize) {
                 if image !== hit { image = hit }
                 return
             }

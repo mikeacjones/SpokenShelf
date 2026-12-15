@@ -10,5 +10,12 @@ public struct Library: Decodable, Identifiable, Hashable, Sendable {
     public let mediaType: String
     public let displayOrder: Int?
 
+    package init(id: String, name: String, mediaType: String, displayOrder: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.mediaType = mediaType
+        self.displayOrder = displayOrder
+    }
+
     public var isPodcast: Bool { mediaType == "podcast" }
 }

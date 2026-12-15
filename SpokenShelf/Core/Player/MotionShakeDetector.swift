@@ -1,6 +1,7 @@
 import CoreMotion
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// Shake detection from the accelerometer, which keeps delivering while
 /// the screen is locked as long as audio keeps the app running.

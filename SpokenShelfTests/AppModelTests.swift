@@ -1,6 +1,8 @@
 import AppIntents
 import os
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -238,7 +240,7 @@ final class AppModelTests: XCTestCase {
 
         // A jump is news.
         let before = counting.elapsed
-        model.player.seek(to: model.player.currentTime + 60)
+        model.player.seek(to: max(0, model.player.currentTime - 60))
         try await Task.sleep(for: .seconds(1.5))
         XCTAssertGreaterThan(counting.elapsed, before)
         model.player.pause()
@@ -492,7 +494,7 @@ final class AppModelTests: XCTestCase {
         let atPause = WidgetReloads.last
 
         // A scrub: several moves close together, too soon after the pause.
-        for place in [120.0, 130, 140, 150] { model.player.seek(to: place) }
+        for place in [40.0, 50, 60, 70] { model.player.seek(to: place) }
         try await Task.sleep(for: .milliseconds(900))
         XCTAssertGreaterThan(WidgetReloads.last, atPause, "reloaded once the moves stopped")
         XCTAssertEqual(WidgetSnapshot.load().progress, model.player.progress, accuracy: 0.01, "with the place it stands at")
@@ -1060,7 +1062,7 @@ final class PlayerRestoreAndHistoryTests: XCTestCase {
 
     private func engine() -> PlayerEngine {
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("progress"))
         engine.downloadStore = DownloadStore(directory: tempDir.appendingPathComponent("downloads"))
         return engine
@@ -2184,7 +2186,7 @@ final class EndOfBookAutoAdvanceTests: XCTestCase {
                 return (200, Data("{}".utf8))
             }
         }
-        let shortClip = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let shortClip = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sleep-chime", withExtension: "m4a"))
         let longClip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
         let session = HoldSyncURLProtocol.session()
         let id = "test-auto-advance-\(UUID().uuidString.lowercased())"

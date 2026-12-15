@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -393,5 +395,65 @@ final class SettingsSyncTests: XCTestCase {
         for (label, value) in mine where !label.contains("onChange") && !label.contains("defaults") && !label.contains("Registrar") && !label.contains("isReloading") {
             XCTAssertEqual(value, theirs[label], "reload missed \(label)")
         }
+    }
+}
+
+/// A cloud for tests: every store made from one `Account` sees the
+/// others' writes, as devices on one iCloud account do. Like the real
+/// store, writes travel in batches: nothing leaves a device until it
+/// synchronizes, and another device hears of a batch once, afterwards.
+@MainActor
+final class InMemoryCloudStore: CloudKeyValueStore {
+    @MainActor
+    final class Account {
+        fileprivate var values: [String: Any] = [:]
+        fileprivate var devices: [InMemoryCloudStore] = []
+        /// False while "the network is down": batches wait for `deliver()`.
+        var isReachable = true
+        fileprivate var undelivered: [(InMemoryCloudStore, [(String, Any?)])] = []
+
+        func device() -> InMemoryCloudStore {
+            let device = InMemoryCloudStore(account: self)
+            devices.append(device)
+            return device
+        }
+
+        func deliver() {
+            isReachable = true
+            let waiting = undelivered
+            undelivered = []
+            for (device, batch) in waiting { apply(batch, from: device) }
+        }
+
+        fileprivate func apply(_ batch: [(String, Any?)], from device: InMemoryCloudStore) {
+            guard !batch.isEmpty else { return }
+            for (key, value) in batch { values[key] = value }
+            for other in devices where other !== device {
+                for (key, value) in batch { other.local[key] = value }
+                other.onExternalChange?()
+            }
+        }
+    }
+
+    private let account: Account
+    fileprivate var local: [String: Any] = [:]
+    private var unsent: [(String, Any?)] = []
+    var onExternalChange: (() -> Void)?
+
+    fileprivate init(account: Account) {
+        self.account = account
+        local = account.values
+    }
+
+    func object(forKey key: String) -> Any? { local[key] }
+    func set(_ value: Any?, forKey key: String) {
+        local[key] = value
+        unsent.append((key, value))
+    }
+    var keys: [String] { Array(local.keys) }
+    func synchronize() {
+        let batch = unsent
+        unsent = []
+        if account.isReachable { account.apply(batch, from: self) } else if !batch.isEmpty { account.undelivered.append((self, batch)) }
     }
 }

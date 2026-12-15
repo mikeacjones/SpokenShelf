@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfWatchCore
 
 /// Now Playing, for whichever player is in use: the phone's, which this
 /// watch remotes, or the watch's own. The layout and controls are the
@@ -106,7 +107,7 @@ struct NowPlayingView: View {
         let sleep = PhonePlayerState.SleepTimer(timer.mode).label(at: .now, chaptersLeft: timer.chaptersLeft)
         let chapter = player.currentChapter
         // The same rule and setting as the phone's bar, as last heard.
-        let range = ScrubberRange.make(scope: RemoteNowPlaying.RememberedScope.current(), chapter: chapter, duration: player.duration)
+        let range = ScrubberRange.make(scope: model.progressScope, chapter: chapter, duration: player.duration)
         let length = range.length
         return NowPlayingLayout(
             title: title,
@@ -248,8 +249,10 @@ private struct NowPlayingLayout<Status: View>: View {
     /// "gobackward.15" where SF Symbols has that number, else the plain
     /// arrow.
     static func skipSymbol(_ base: String, _ seconds: Double) -> String {
-        let known: Set<Int> = [5, 10, 15, 30, 45, 60, 75, 90]
-        return known.contains(Int(seconds)) ? "\(base).\(Int(seconds))" : base
+        switch Int(seconds) {
+        case 5, 10, 15, 30, 45, 60, 75, 90: "\(base).\(Int(seconds))"
+        default: base
+        }
     }
 }
 

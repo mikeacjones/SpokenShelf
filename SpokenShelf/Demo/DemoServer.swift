@@ -1,5 +1,6 @@
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// An in-process AudiobookShelf 2.38 server for the demo library.
 ///
@@ -29,6 +30,7 @@ enum DemoServer {
     /// Restores progress, bookmarks and sessions to the fixture state.
     static func reset() {
         store.write { $0 = DemoState(catalog: catalog) }
+        DemoCovers.clearCache()
     }
 
     /// The bundled audio file behind a demo track, content or download URL:
@@ -71,59 +73,68 @@ enum DemoServer {
     private typealias Handler = @Sendable (Request, [String]) -> DemoResponse
 
     /// Routes in match order; `:x` captures a path segment.
-    private static let routeTable: [(String, String, Handler)] = [
-        ("GET", "ping", { _, _ in .json(["success": true]) }),
-        ("GET", "status", { _, _ in status() }),
-        ("POST", "login", { r, _ in login(r) }),
-        ("POST", "auth/refresh", { r, _ in refresh(r) }),
-        ("POST", "logout", { _, _ in .ok }),
-        ("GET", "public/session/:sid/track/:index", { r, _ in serveAudio(r) }),
-        ("GET", "api/items/:id/cover", { _, p in cover(p[0]) }),
+    private static let routeTable: [(String, String, Handler)] = {
+        let entries: [(String, String, Handler)] = [
+            ("GET", "ping", { _, _ in .json(["success": true]) }),
+            ("GET", "status", { _, _ in status() }),
+            ("POST", "login", { r, _ in login(r) }),
+            ("POST", "auth/refresh", { r, _ in refresh(r) }),
+            ("POST", "logout", { _, _ in .ok }),
+            ("GET", "api/items/:id/cover", { _, p in cover(p[0]) }),
 
-        ("GET", "api/libraries", { _, _ in libraries() }),
-        ("GET", "api/libraries/:id", { _, p in library(p[0]) }),
-        ("GET", "api/libraries/:id/items", { r, p in libraryItems(r, p[0]) }),
-        ("GET", "api/libraries/:id/authors", { _, p in authors(p[0]) }),
-        ("GET", "api/libraries/:id/narrators", { _, p in narrators(p[0]) }),
-        ("GET", "api/libraries/:id/collections", { r, p in lists(r, p[0], playlists: false) }),
-        ("GET", "api/libraries/:id/playlists", { r, p in lists(r, p[0], playlists: true) }),
-        ("POST", "api/collections", { r, _ in createList(r, playlist: false) }),
-        ("PATCH", "api/collections/:id", { r, p in updateList(r, p[0], playlist: false) }),
-        ("DELETE", "api/collections/:id", { _, p in deleteList(p[0], playlist: false) }),
-        ("POST", "api/playlists", { r, _ in createList(r, playlist: true) }),
-        ("PATCH", "api/playlists/:id", { r, p in updateList(r, p[0], playlist: true) }),
-        ("DELETE", "api/playlists/:id", { _, p in deleteList(p[0], playlist: true) }),
-        ("GET", "api/libraries/:id/filterdata", { _, p in filterData(p[0]) }),
-        ("GET", "api/libraries/:id/search", { r, p in search(r, p[0]) }),
+            ("GET", "api/libraries", { _, _ in libraries() }),
+            ("GET", "api/libraries/:id/items", { r, p in libraryItems(r, p[0]) }),
+            ("GET", "api/libraries/:id/collections", { r, p in lists(r, p[0], playlists: false) }),
+            ("GET", "api/libraries/:id/playlists", { r, p in lists(r, p[0], playlists: true) }),
+            ("POST", "api/playlists", { r, _ in createList(r, playlist: true) }),
+            ("PATCH", "api/playlists/:id", { r, p in updateList(r, p[0], playlist: true) }),
+            ("DELETE", "api/playlists/:id", { _, p in deleteList(p[0], playlist: true) }),
+            ("GET", "api/libraries/:id/filterdata", { _, p in filterData(p[0]) }),
+            ("GET", "api/libraries/:id/search", { r, p in search(r, p[0]) }),
 
-        ("GET", "api/items/:id", { r, p in item(r, p[0]) }),
-        ("PATCH", "api/items/:id/media", { r, p in updateMedia(r, p[0]) }),
-        ("GET", "api/search/providers", { _, _ in matchProviders() }),
-        ("GET", "api/search/books", { r, _ in searchBooks(r) }),
-        ("GET", "api/items/:id/file/:ino", { r, _ in serveAudio(r) }),
-        ("GET", "api/items/:id/file/:ino/download", { r, _ in serveAudio(r) }),
-        ("POST", "api/items/:id/play", { r, p in play(r, p[0]) }),
+            ("GET", "api/items/:id", { r, p in item(r, p[0]) }),
+            ("POST", "api/items/:id/play", { r, p in play(r, p[0]) }),
 
-        ("GET", "api/me", { _, _ in me() }),
-        ("GET", "api/me/progress", { _, _ in allProgress() }),
-        ("PATCH", "api/me/progress/batch/update", { r, _ in batchProgress(r) }),
-        ("GET", "api/me/progress/:id", { _, p in progress(p[0]) }),
-        ("PATCH", "api/me/progress/:id", { r, p in updateProgress(r, p[0]) }),
-        ("DELETE", "api/me/progress/:id", { _, p in deleteProgress(p[0]) }),
-        ("GET", "api/me/progress/:id/remove-from-continue-listening", { _, p in hideProgress(p[0]) }),
-        ("GET", "api/me/items-in-progress", { r, _ in itemsInProgress(r) }),
-        ("GET", "api/me/series/:id/remove-from-continue-listening", { _, p in hideSeries(p[0], hidden: true) }),
-        ("GET", "api/me/series/:id/readd-to-continue-listening", { _, p in hideSeries(p[0], hidden: false) }),
-        ("GET", "api/me/bookmarks", { _, _ in bookmarks() }),
-        ("POST", "api/me/item/:id/bookmark", { r, p in createBookmark(r, p[0]) }),
-        ("PATCH", "api/me/item/:id/bookmark", { r, p in updateBookmark(r, p[0]) }),
-        ("DELETE", "api/me/item/:id/bookmark/:time", { _, p in deleteBookmark(p[0], time: p[1]) }),
+            ("GET", "api/me", { _, _ in me() }),
+            ("GET", "api/me/progress", { _, _ in allProgress() }),
+            ("PATCH", "api/me/progress/batch/update", { r, _ in batchProgress(r) }),
+            ("PATCH", "api/me/progress/:id", { r, p in updateProgress(r, p[0]) }),
+            ("GET", "api/me/series/:id/remove-from-continue-listening", { _, p in hideSeries(p[0], hidden: true) }),
+            ("POST", "api/me/item/:id/bookmark", { r, p in createBookmark(r, p[0]) }),
+            ("PATCH", "api/me/item/:id/bookmark", { r, p in updateBookmark(r, p[0]) }),
+            ("DELETE", "api/me/item/:id/bookmark/:time", { _, p in deleteBookmark(p[0], time: p[1]) }),
 
-        ("POST", "api/session/local", { r, _ in syncLocal(r) }),
-        ("POST", "api/session/local-all", { r, _ in syncLocalAll(r) }),
-        ("POST", "api/session/:id/sync", { r, p in syncSession(r, p[0], closing: false) }),
-        ("POST", "api/session/:id/close", { r, p in syncSession(r, p[0], closing: true) }),
-    ]
+            ("POST", "api/session/local-all", { r, _ in syncLocalAll(r) }),
+            ("POST", "api/session/:id/sync", { r, p in syncSession(r, p[0], closing: false) }),
+            ("POST", "api/session/:id/close", { r, p in syncSession(r, p[0], closing: true) }),
+        ]
+        #if DEBUG
+        let debugEntries: [(String, String, Handler)] = [
+            ("GET", "public/session/:sid/track/:index", { r, _ in serveAudio(r) }),
+            ("GET", "api/libraries/:id", { _, p in library(p[0]) }),
+            ("GET", "api/libraries/:id/authors", { _, p in authors(p[0]) }),
+            ("GET", "api/libraries/:id/narrators", { _, p in narrators(p[0]) }),
+            ("POST", "api/collections", { r, _ in createList(r, playlist: false) }),
+            ("PATCH", "api/collections/:id", { r, p in updateList(r, p[0], playlist: false) }),
+            ("DELETE", "api/collections/:id", { _, p in deleteList(p[0], playlist: false) }),
+            ("PATCH", "api/items/:id/media", { r, p in updateMedia(r, p[0]) }),
+            ("GET", "api/search/providers", { _, _ in matchProviders() }),
+            ("GET", "api/search/books", { r, _ in searchBooks(r) }),
+            ("GET", "api/items/:id/file/:ino", { r, _ in serveAudio(r) }),
+            ("GET", "api/items/:id/file/:ino/download", { r, _ in serveAudio(r) }),
+            ("GET", "api/me/progress/:id", { _, p in progress(p[0]) }),
+            ("DELETE", "api/me/progress/:id", { _, p in deleteProgress(p[0]) }),
+            ("GET", "api/me/progress/:id/remove-from-continue-listening", { _, p in hideProgress(p[0]) }),
+            ("GET", "api/me/items-in-progress", { r, _ in itemsInProgress(r) }),
+            ("GET", "api/me/series/:id/readd-to-continue-listening", { _, p in hideSeries(p[0], hidden: false) }),
+            ("GET", "api/me/bookmarks", { _, _ in bookmarks() }),
+            ("POST", "api/session/local", { r, _ in syncLocal(r) }),
+        ]
+        return entries + debugEntries
+        #else
+        return entries
+        #endif
+    }()
 
     private static let routes: [(method: String, pattern: [String], handler: Handler)] = routeTable.map {
         (method: $0.0, pattern: $0.1.split(separator: "/").map(String.init), handler: $0.2)
@@ -292,10 +303,12 @@ enum DemoServer {
         catalog.libraries.first { $0.id == id }
     }
 
+    #if DEBUG
     private static func library(_ id: String) -> DemoResponse {
         guard let lib = findLibrary(id) else { return .notFound }
         return .json(catalog.libraryJSON(lib))
     }
+    #endif
 
     /// Books of a library: all of them for the book library, none for the
     /// podcast library.
@@ -313,11 +326,12 @@ enum DemoServer {
         let page = max(0, r.int("page") ?? 0)
         let sort = r.query["sort"]
         let desc = r.flag("desc")
+        var list = books(in: lib)
+        #if DEBUG
         let filter = r.query["filter"].flatMap { $0.isEmpty ? nil : $0 }
         let progress = store.read { $0.progress }
-
-        var list = books(in: lib)
         if let filter { list = list.filter { matches($0, filter: filter, progress: progress) } }
+        #endif
         list = sorted(list, by: sort ?? "media.metadata.title", descending: desc)
 
         let total = list.count
@@ -328,8 +342,13 @@ enum DemoServer {
         } else {
             pageItems = list[...]
         }
+        #if DEBUG
+        let results = pageItems.map { retitled(catalog.minifiedItem($0), id: $0.id) }
+        #else
+        let results = pageItems.map { catalog.minifiedItem($0) }
+        #endif
         var json: [String: Any] = [
-            "results": pageItems.map { retitled(catalog.minifiedItem($0), id: $0.id) },
+            "results": results,
             "total": total,
             "limit": limit,
             "page": page,
@@ -341,7 +360,9 @@ enum DemoServer {
             "offset": page * limit,
         ]
         if let sort { json["sortBy"] = sort }
+        #if DEBUG
         if let filter { json["filterBy"] = filter }
+        #endif
         return .json(json)
     }
 
@@ -371,6 +392,7 @@ enum DemoServer {
         return descending ? result.reversed() : result
     }
 
+    #if DEBUG
     /// `filter` is `group.value`, where value is base64 of the
     /// URI-encoded id or name, as the web client sends it.
     private static func matches(_ book: DemoCatalog.Book, filter: String, progress: [String: DemoState.Progress]) -> Bool {
@@ -413,6 +435,7 @@ enum DemoServer {
             .sorted { compare($0.name, $1.name) == .orderedAscending }
             .map { ["id": DemoCatalog.narratorID($0.name), "name": $0.name, "numBooks": $0.books.count] }])
     }
+    #endif
 
     // MARK: Playlists and collections
 
@@ -564,7 +587,11 @@ enum DemoServer {
 
     private static func item(_ r: Request, _ id: String) -> DemoResponse {
         guard let book = catalog.book(id: id) else { return .notFound }
+        #if DEBUG
         var json = retitled(catalog.fullItem(book, expanded: r.flag("expanded")), id: id)
+        #else
+        var json = catalog.fullItem(book, expanded: r.flag("expanded"))
+        #endif
         if (r.query["include"] ?? "").split(separator: ",").contains("progress"),
            let p = store.read({ $0.progress[id] }) {
             json["userMediaProgress"] = p.json(userID: catalog.user.id)
@@ -575,8 +602,15 @@ enum DemoServer {
     // MARK: - Fixing a match
 
     /// Whether the demo user may change books (`-demo-editing`).
-    private static var allowsEditing: Bool { ProcessInfo.processInfo.arguments.contains("-demo-editing") }
+    private static var allowsEditing: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-demo-editing")
+        #else
+        false
+        #endif
+    }
 
+    #if DEBUG
     /// A book's JSON with the title a match gave it and the tags an edit
     /// gave it, if either was applied.
     private static func retitled(_ item: [String: Any], id: String) -> [String: Any] {
@@ -619,6 +653,7 @@ enum DemoServer {
         if let tags = r.jsonObject?["tags"] as? [String] { store.write { $0.tags[id] = tags } }
         return .json(["updated": true])
     }
+    #endif
 
     private static func cover(_ id: String) -> DemoResponse {
         // A copy of a book made for another account ("id~account") has
@@ -648,6 +683,7 @@ enum DemoServer {
         return nil
     }
 
+    #if DEBUG
     /// Serves a bundled audio file, honouring a single `Range: bytes=a-b`.
     private static func serveAudio(_ r: Request) -> DemoResponse {
         guard let file = audioFile(segments: r.segments), let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
@@ -676,6 +712,7 @@ enum DemoServer {
         headers["Content-Length"] = String(data.count)
         return DemoResponse(status: 200, headers: headers, body: r.method == "HEAD" ? Data() : data)
     }
+    #endif
 
     private static func play(_ r: Request, _ id: String) -> DemoResponse {
         guard let book = catalog.book(id: id) else { return .notFound }
@@ -748,10 +785,12 @@ enum DemoServer {
         return .json(["mediaProgress": store.read { $0.progress.values.sorted { $0.lastUpdate > $1.lastUpdate } }.map { $0.json(userID: userID) }])
     }
 
+    #if DEBUG
     private static func progress(_ id: String) -> DemoResponse {
         guard let p = store.read({ $0.progress[id] }) else { return .notFound }
         return .json(p.json(userID: catalog.user.id))
     }
+    #endif
 
     private static func double(_ v: Any?) -> Double? {
         // A JSON true or false, and not a number that happens to be 0
@@ -798,6 +837,7 @@ enum DemoServer {
         return .ok
     }
 
+    #if DEBUG
     private static func deleteProgress(_ id: String) -> DemoResponse {
         store.write { _ = $0.progress.removeValue(forKey: id) }
         return .ok
@@ -826,6 +866,7 @@ enum DemoServer {
         }
         return .json(["libraryItems": items])
     }
+    #endif
 
     private static func hideSeries(_ id: String, hidden: Bool) -> DemoResponse {
         let user = store.write { state -> [String: Any] in
@@ -838,9 +879,11 @@ enum DemoServer {
 
     // MARK: - Bookmarks
 
+    #if DEBUG
     private static func bookmarks() -> DemoResponse {
         .json(["bookmarks": store.read { $0.bookmarks.map(\.json) }])
     }
+    #endif
 
     private static func sameTime(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.001 }
 
@@ -905,6 +948,7 @@ enum DemoServer {
         return .ok
     }
 
+    #if DEBUG
     private static func syncLocal(_ r: Request) -> DemoResponse {
         guard let body = r.jsonObject, let itemID = body["libraryItemId"] as? String, catalog.book(id: itemID) != nil else {
             return .notFound
@@ -912,6 +956,7 @@ enum DemoServer {
         applySession(itemID: itemID, currentTime: double(body["currentTime"]), duration: double(body["duration"]))
         return .ok
     }
+    #endif
 
     private static func syncLocalAll(_ r: Request) -> DemoResponse {
         let sessions = (r.jsonObject?["sessions"] as? [[String: Any]]) ?? []

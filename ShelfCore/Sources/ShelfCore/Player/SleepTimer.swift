@@ -75,9 +75,10 @@ public final class SleepTimer {
     /// When the timer last stopped playback; opens the after-stop shake
     /// window and tells Up Next not to continue.
     public private(set) var stoppedAt: Date?
-    /// Bumped on every tick while a timer runs, so the remaining-time
-    /// label refreshes.
+    /// Bumped whenever the whole-second countdown changes while a timer runs,
+    /// so the remaining-time label refreshes at most once per second.
     public private(set) var tickCount = 0
+    @ObservationIgnored private var lastTickSecond: Int?
 
     @ObservationIgnored public weak var host: SleepTimerHost?
     @ObservationIgnored private let shake: ShakeDetecting?
@@ -115,13 +116,15 @@ public final class SleepTimer {
     /// goes back here.
     @ObservationIgnored private var positionBeforeRewind: Double?
 
-    /// - Parameter shake: Nil where no shake is listened for (the watch).
+    /// - Parameter shake: Nil where no shake is listened for (iPad and Apple Watch).
     public init(shake: ShakeDetecting? = nil, now: @escaping () -> Date = Date.init, calendar: Calendar = .current) {
         self.shake = shake
         self.now = now
         self.calendar = calendar
         shake?.onShake = { [weak self] in self?.handleShake() }
     }
+
+    public var supportsShake: Bool { shake != nil }
 
     public var isActive: Bool { mode != .off }
 
@@ -218,6 +221,7 @@ public final class SleepTimer {
             fadeStartPosition = nil
             restoreVolume()
         }
+        lastTickSecond = nil
         positionBeforeRewind = nil
     }
     public func startEndOfBook() { begin(.endOfBook) }
@@ -227,6 +231,7 @@ public final class SleepTimer {
         mode = .off
         fadeStartPosition = nil
         trackedChapterEnd = nil
+        lastTickSecond = nil
         ticker?.cancel()
         ticker = nil
         listenForShakeOnlyWhileItCounts()
@@ -239,6 +244,7 @@ public final class SleepTimer {
         restoreVolume()
         fadeStartPosition = nil
         trackedChapterEnd = nil
+        lastTickSecond = nil
         stoppedAt = nil
         mode = newMode
         startTicker()
@@ -269,7 +275,12 @@ public final class SleepTimer {
         ticker?.cancel()
         ticker = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
+                let interval: Duration = if let self, let rem = self.remaining, rem > Self.fadeDuration + 1 {
+                    .seconds(1)
+                } else {
+                    .milliseconds(250)
+                }
+                try? await Task.sleep(for: interval)
                 guard let self, !Task.isCancelled else { return }
                 self.tick()
             }
@@ -284,7 +295,11 @@ public final class SleepTimer {
         listenForShakeOnlyWhileItCounts()
         if countOffChapter(host) { return }
         guard let remaining else { return }
-        tickCount &+= 1
+        let wholeSecond = Int(remaining.rounded(.down))
+        if wholeSecond != lastTickSecond {
+            lastTickSecond = wholeSecond
+            tickCount &+= 1
+        }
         guard host.isPlaying else { return }
         if fadeEnabled, remaining <= Self.fadeDuration {
             if fadeStartPosition == nil { fadeStartPosition = host.currentTime }
@@ -356,6 +371,7 @@ public final class SleepTimer {
         mode = .off
         fadeStartPosition = nil
         trackedChapterEnd = nil
+        lastTickSecond = nil
         stoppedAt = now()
         ticker?.cancel()
         ticker = nil
@@ -376,7 +392,7 @@ public final class SleepTimer {
     /// used to run for the whole of the timer: half an hour of it for
     /// the three minutes in which it could matter.
     private func listenForShakeOnlyWhileItCounts() {
-        let counts = shakeEnabled && (inBeforeEndWindow || inAfterStopWindow)
+        let counts = supportsShake && shakeEnabled && (inBeforeEndWindow || inAfterStopWindow)
         guard counts != isListeningForShake else { return }
         isListeningForShake = counts
         if counts { shake?.start() } else { shake?.stop() }
@@ -395,7 +411,7 @@ public final class SleepTimer {
     /// Adds the default duration again, within the last minute or the two
     /// minutes after the timer stopped playback.
     public func handleShake() {
-        guard shakeEnabled, inBeforeEndWindow || inAfterStopWindow else { return }
+        guard supportsShake, shakeEnabled, inBeforeEndWindow || inAfterStopWindow else { return }
         let resume = mode == .off
         start(minutes: lastMinutes)
         if resume { host?.sleepTimerResume() }

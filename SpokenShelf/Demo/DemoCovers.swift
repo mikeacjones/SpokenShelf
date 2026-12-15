@@ -21,6 +21,10 @@ enum DemoCovers {
         return data
     }
 
+    static func clearCache() {
+        lock.withLock { drawn.removeAll() }
+    }
+
     /// FNV-1a: the colour of a title does not change between launches.
     private static func hash(_ text: String) -> UInt64 {
         var value: UInt64 = 0xcbf29ce484222325

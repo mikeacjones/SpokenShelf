@@ -39,7 +39,7 @@ final class LiveAccountsUITests: XCTestCase {
         password.tap()
         password.typeText(server.pass)
         app.buttons["login.submit"].tap()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 30), "signed in to \(server.url)")
+        XCTAssertTrue(app.element("tab.library").waitForExistence(timeout: 30), "signed in to \(server.url)")
     }
 
     private func book(_ app: XCUIApplication, _ title: String) -> XCUIElement {
@@ -103,7 +103,7 @@ final class LiveAccountsUITests: XCTestCase {
         XCTAssertTrue(row(app, containing: b.port).waitForExistence(timeout: 5))
         XCTAssertEqual(row(app, containing: b.port).value as? String, "In use")
         row(app, containing: a.port).tap()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.element("tab.library").waitForExistence(timeout: 20))
         openLibrary(app)
         XCTAssertTrue(book(app, "Pride and Prejudice").waitForExistence(timeout: 20), "back on server A without signing in again")
         XCTAssertFalse(book(app, "Emma").exists)
@@ -122,7 +122,7 @@ final class LiveAccountsUITests: XCTestCase {
         openAccounts(app)
         XCTAssertEqual(row(app, containing: b.port).value as? String, "In use", "the app switched to the book's account")
         row(app, containing: a.port).tap()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.element("tab.library").waitForExistence(timeout: 20))
         openLibrary(app)
         XCTAssertTrue(book(app, "Pride and Prejudice").waitForExistence(timeout: 20))
 
@@ -130,7 +130,7 @@ final class LiveAccountsUITests: XCTestCase {
         app.terminate()
         app.launchArguments = []
         app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.element("tab.library").waitForExistence(timeout: 20))
         openLibrary(app)
         XCTAssertTrue(book(app, "Pride and Prejudice").waitForExistence(timeout: 20))
 

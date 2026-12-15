@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// A run of bookmarks under one heading: a book's name in a list across
 /// books, or no heading for one book's bookmarks.
@@ -94,14 +95,6 @@ struct BookmarkList: View {
         .onChange(of: isEmpty) { _, empty in
             if empty { editMode = .inactive }
         }
-        .confirmationDialog("Download to Transcribe?", isPresented: Binding(get: { needsDownload != nil }, set: { if !$0 { needsDownload = nil } }),
-                            titleVisibility: .visible) {
-            Button("Download Book") {
-                if let needsDownload { model.transcribeWhenDownloaded(needsDownload) }
-            }
-        } message: {
-            Text("Transcribing listens to the book's audio on this device, so the book has to be downloaded first.")
-        }
         .alert("Edit Note", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             TextField("Note", text: $note)
             Button("Save") {
@@ -166,6 +159,21 @@ struct BookmarkList: View {
                 }
                 ShareLink(item: shareText(entry)) { Label("Share", systemImage: "square.and.arrow.up") }
                 Button("Delete", systemImage: "trash", role: .destructive) { delete(entry.bookmark) }
+            }
+            .confirmationDialog(
+                "Download to Transcribe?",
+                isPresented: Binding(
+                    get: { needsDownload?.id == entry.bookmark.id },
+                    set: { if !$0, needsDownload?.id == entry.bookmark.id { needsDownload = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Download Book") {
+                    model.transcribeWhenDownloaded(entry.bookmark)
+                    needsDownload = nil
+                }
+            } message: {
+                Text("Transcribing listens to the book's audio on this device, so the book has to be downloaded first.")
             }
             .accessibilityLabel("\(entry.bookmark.displayTitle), \(TimeFormat.spoken(entry.bookmark.time)) in")
             .accessibilityValue(status.map { $0.line + ($0.progress.map { ", \(Int($0 * 100)) percent" } ?? "") } ?? "")

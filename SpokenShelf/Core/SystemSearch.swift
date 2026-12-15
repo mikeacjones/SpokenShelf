@@ -1,11 +1,12 @@
 import CoreSpotlight
 import Foundation
 import ShelfCore
+import ShelfPhoneCore
 
 /// The system search index (Spotlight), as the app uses it. Behind a
 /// protocol so the rule for when books are in it is tested without it.
 protocol BookIndexing: Sendable {
-    func replace(with books: [IndexedBook]) async
+    func update(indexing: [IndexedBook], removing: [String]) async
     func removeAll() async
 }
 
@@ -24,16 +25,18 @@ struct IndexedBook: Sendable, Equatable {
 final class SystemSearch {
     nonisolated static let domain = "books"
     nonisolated static let enabledKey = "settings.v2.spotlight"
+    nonisolated static let digestsKey = "spotlight.digests"
 
     private let defaults: UserDefaults
     private let index: BookIndexing
-    private var lastIndexed: [IndexedBook]?
+    private var digests: [String: Int]
     /// The last work started, so tests can wait for it.
     private(set) var pending: Task<Void, Never>?
 
     init(defaults: UserDefaults, index: BookIndexing = SpotlightIndex()) {
         self.defaults = defaults
         self.index = index
+        self.digests = defaults.dictionary(forKey: Self.digestsKey) as? [String: Int] ?? [:]
     }
 
     nonisolated static func isOn(_ defaults: UserDefaults) -> Bool { defaults.bool(forKey: enabledKey) }
@@ -46,9 +49,9 @@ final class SystemSearch {
         if enabled {
             update(books: books)
         } else {
-            lastIndexed = nil
+            clearDigests()
             let index = index
-            pending = Task { await index.removeAll() }
+            enqueue { await index.removeAll() }
         }
     }
 
@@ -56,21 +59,66 @@ final class SystemSearch {
     /// index into step, when it is on. Does nothing when it is off.
     func update(books: [LibraryItem]) {
         guard isEnabled else { return }
-        let entries = books.map {
-            IndexedBook(id: $0.id, title: $0.title, author: $0.authorName, narrator: $0.narratorName,
-                        series: $0.seriesMemberships.first?.name)
+        var nextDigests: [String: Int] = [:]
+        nextDigests.reserveCapacity(books.count)
+        var toIndex: [IndexedBook] = []
+        for book in books {
+            let entry = IndexedBook(
+                id: book.id,
+                title: book.title,
+                author: book.authorName,
+                narrator: book.narratorName,
+                series: book.seriesMemberships.first?.name
+            )
+            let hash = Self.digest(of: entry)
+            nextDigests[book.id] = hash
+            if digests[book.id] != hash {
+                toIndex.append(entry)
+            }
         }
-        guard entries != lastIndexed else { return }
-        lastIndexed = entries
+        let toRemove = digests.keys.filter { nextDigests[$0] == nil }
+        guard !toIndex.isEmpty || !toRemove.isEmpty else { return }
+        digests = nextDigests
+        defaults.set(digests, forKey: Self.digestsKey)
         let index = index
-        pending = Task { await index.replace(with: entries) }
+        enqueue { [indexing = toIndex] in await index.update(indexing: indexing, removing: toRemove) }
     }
 
     /// Sign-out: the library is no longer this device's to show.
     func forget() {
-        lastIndexed = nil
+        clearDigests()
         let index = index
-        pending = Task { await index.removeAll() }
+        enqueue { await index.removeAll() }
+    }
+
+    private func clearDigests() {
+        digests = [:]
+        defaults.removeObject(forKey: Self.digestsKey)
+    }
+
+    private func enqueue(_ work: @escaping @Sendable () async -> Void) {
+        let previous = pending
+        pending = Task {
+            await previous?.value
+            await work()
+        }
+    }
+
+    private static func digest(of book: IndexedBook) -> Int {
+        var hash: UInt64 = 0xcbf29ce484222325
+        func feed(_ text: String?) {
+            if let text {
+                for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+                hash = (hash ^ 0xff) &* 0x100000001b3
+            } else {
+                hash = (hash ^ 0xfe) &* 0x100000001b3
+            }
+        }
+        feed(book.title)
+        feed(book.author)
+        feed(book.narrator)
+        feed(book.series)
+        return Int(bitPattern: UInt(truncatingIfNeeded: hash))
     }
 
     /// The book a tapped Spotlight result names, if it is one of ours.
@@ -84,7 +132,10 @@ final class SystemSearch {
 struct SpotlightIndex: BookIndexing {
     private var index: CSSearchableIndex { CSSearchableIndex(name: "SpokenShelfBooks") }
 
-    func replace(with books: [IndexedBook]) async {
+    func update(indexing books: [IndexedBook], removing ids: [String]) async {
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            try? await index.deleteSearchableItems(withIdentifiers: Array(ids[start..<min(start + 500, ids.count)]))
+        }
         let items = books.map { book -> CSSearchableItem in
             let attributes = CSSearchableItemAttributeSet(contentType: .audio)
             attributes.title = book.title
@@ -96,8 +147,6 @@ struct SpotlightIndex: BookIndexing {
             item.expirationDate = .distantFuture
             return item
         }
-        // Remove first, so books that left the library leave the index.
-        try? await index.deleteSearchableItems(withDomainIdentifiers: [SystemSearch.domain])
         // In batches: a large library is not one enormous call.
         for start in stride(from: 0, to: items.count, by: 500) {
             try? await index.indexSearchableItems(Array(items[start..<min(start + 500, items.count)]))

@@ -19,10 +19,12 @@ final class DemoURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
+        #if DEBUG
         if DemoMode.simulatesOffline, !url.path.hasPrefix("/api/items/") || !url.path.hasSuffix("/cover") {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
+        #endif
         let response = DemoServer.respond(to: request, body: Self.body(of: request))
         guard let http = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotParseResponse))

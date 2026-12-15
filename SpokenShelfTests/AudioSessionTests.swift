@@ -1,5 +1,8 @@
 import AVFoundation
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
+@testable import SpokenShelf
 @testable import ShelfCore
 
 /// Stands in for the system's audio session and notes each call, and
@@ -278,6 +281,7 @@ final class AudioSessionTests: XCTestCase {
             service: { LibraryService(client: client) },
             tokenProvider: { "access-token-value" },
             deviceID: "d",
+            deviceModel: "iPhone",
             lifecycle: lifecycle
         )
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
@@ -339,7 +343,7 @@ final class AudioSessionTests: XCTestCase {
     }
 
     func testEndOfBookDeactivatesAudioSession() async throws {
-        let shortClip = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let shortClip = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sleep-chime", withExtension: "m4a"))
         OfflineURLProtocol.handler = { request in
             let path = request.url?.pathComponents ?? []
             guard path.count > 3, path[2] == "items" else { return (200, Data("{}".utf8)) }
@@ -353,7 +357,7 @@ final class AudioSessionTests: XCTestCase {
             return (200, Data(#"{"id": "short-1", "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": {"id": "m", "metadata": {"title": "Short"}, "duration": 2.2}}"#.utf8))
         }
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.localURLResolver = { _ in shortClip }
@@ -383,7 +387,7 @@ final class AudioSessionTests: XCTestCase {
 
     func testSleepTimerChimeKeepsSessionActiveUntilChimeFinishesThenDeactivates() async throws {
         let engine = try makeEngine()
-        let chime = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let chime = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sleep-chime", withExtension: "m4a"))
         engine.sleepChimeURL = chime
         let timer = SleepTimer()
         timer.chimeEnabled = true
@@ -405,7 +409,7 @@ final class AudioSessionTests: XCTestCase {
     }
 
     func testEndOfBookHoldsBackgroundTaskAndKeepsAudioSessionActiveWhenAutoAdvancing() async throws {
-        let shortClip = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let shortClip = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sleep-chime", withExtension: "m4a"))
         let longClip = try XCTUnwrap(Bundle.main.url(forResource: "demo-audio-pride-and-prejudice", withExtension: "m4a"))
         OfflineURLProtocol.handler = { request in
             let path = request.url?.pathComponents ?? []
@@ -442,7 +446,7 @@ final class AudioSessionTests: XCTestCase {
         )
 
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", lifecycle: lifecycle)
+        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone", lifecycle: lifecycle)
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.localURLResolver = { url in url.path.contains("/s-short-1/") ? shortClip : longClip }
@@ -490,7 +494,7 @@ final class AudioSessionTests: XCTestCase {
     }
 
     func testEndOfBookDeactivatesAudioSessionAndEndsBackgroundTaskWhenAutoAdvanceFails() async throws {
-        let shortClip = try XCTUnwrap(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"))
+        let shortClip = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sleep-chime", withExtension: "m4a"))
         OfflineURLProtocol.handler = { request in
             let path = request.url?.pathComponents ?? []
             guard path.count > 3, path[2] == "items" else { return (200, Data("{}".utf8)) }
@@ -527,7 +531,7 @@ final class AudioSessionTests: XCTestCase {
         )
 
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", lifecycle: lifecycle)
+        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone", lifecycle: lifecycle)
         engine.progressStore = PlaybackProgressStore(directory: tempDir)
         engine.pauseMarker = PauseMarker(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         engine.localURLResolver = { _ in shortClip }
@@ -558,5 +562,20 @@ final class AudioSessionTests: XCTestCase {
             }
         }
         XCTAssertEqual(activeTasks, 0)
+    }
+
+    func testAppSynthesizedSleepChimeLoadsCleanlyWithoutBundledAudio() throws {
+        XCTAssertNil(Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a"), "sleep-chime.m4a stays out of the app bundle")
+        try? FileManager.default.removeItem(at: SleepChime.fileURL)
+
+        let model = AppModel(isDemo: true)
+        defer { model.player.teardown() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SleepChime.fileURL.path), "chime WAV is synthesized lazily, not at launch")
+
+        let url = try XCTUnwrap(model.player.sleepChimeURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        let player = try AVAudioPlayer(contentsOf: url)
+        XCTAssertEqual(player.duration, 2.2, accuracy: 0.05)
+        XCTAssertTrue(player.prepareToPlay())
     }
 }

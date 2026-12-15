@@ -1,6 +1,7 @@
 import CoreSpotlight
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Sign-in when signed out, the shell when signed in. The shell appears on
 /// the first frame for a returning user: `AuthStore` starts in `.loading`
@@ -72,6 +73,7 @@ struct RootView: View {
                 await model.auth.signIn(url: DemoMode.baseURLString, username: DemoMode.username, password: DemoMode.password)
             }
             await QuickActionCenter.runPending(on: model)
+            WindowSceneCoordinator.shared.runPending(on: model)
             // A book chosen from another account's library brought the
             // app here: open it now that this account is on screen.
             if let id = accounts.openAfterSwitch {
@@ -109,16 +111,10 @@ struct RootView: View {
             }
             if phase == .background { model.didEnterBackground() }
         }
-        // A book tapped in Spotlight opens its page.
+        // A book tapped in Spotlight opens its page (deduplicated with WindowSceneDelegate).
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
-            guard let id = SystemSearch.bookID(from: activity), model.knownBook(id: id) != nil else { return }
-            model.isPlayerPresented = false
-            model.show(.book(id))
+            WindowSceneCoordinator.shared.handleUserActivity(activity)
         }
-        .onChange(of: model.downloads.records) { _, _ in model.downloadsChanged() }
-        .onChange(of: model.bookmarks.revision) { _, _ in model.settleTranscriptions() }
-        .onChange(of: model.player.state) { _, _ in model.publishWidgetSnapshot() }
-        .onChange(of: model.player.loadedItem?.id) { _, _ in model.publishWidgetSnapshot(force: true) }
     }
 }
 

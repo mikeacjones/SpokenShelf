@@ -28,6 +28,12 @@ final class SettingsSync {
     /// A value larger than this is not sent: the whole store holds 1 MB.
     static let largestValue = 200_000
 
+    private struct EntryCache {
+        var local: Any?
+        var remote: Entries
+        var known: Entries
+    }
+
     private let defaults: UserDefaults
     private let cloud: CloudKeyValueStore
     private let keys: Set<String>
@@ -43,6 +49,10 @@ final class SettingsSync {
     nonisolated(unsafe) private var observer: NSObjectProtocol?
     private var isApplying = false
     private var isStarted = false
+    private var localChangeTask: Task<Void, Never>?
+    private var lastSyncedSnapshot: [String: Any] = [:]
+    private var pendingSnapshot: [String: Any]?
+    private var entryCaches: [String: EntryCache] = [:]
     /// Told which keys were replaced by another device's values.
     var onPulled: (([String]) -> Void)?
 
@@ -58,6 +68,7 @@ final class SettingsSync {
     }
 
     deinit {
+        localChangeTask?.cancel()
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
@@ -66,6 +77,9 @@ final class SettingsSync {
         get { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }
         set {
             let was = isEnabled
+            if was, !newValue, localChangeTask != nil {
+                reconcile()
+            }
             isApplying = true
             defaults.set(newValue, forKey: Self.enabledKey)
             // Off: remember each value as it stands, so that a change made
@@ -97,8 +111,30 @@ final class SettingsSync {
 
     private func localChanged() {
         // Writing a pulled value is not a local change.
-        guard !isApplying else { return }
-        reconcile()
+        guard !isApplying, isEnabled, isStarted else { return }
+        let current = syncedValues()
+        if localChangeTask != nil {
+            if Self.same(current as NSDictionary, lastSyncedSnapshot as NSDictionary) {
+                localChangeTask?.cancel()
+                localChangeTask = nil
+                pendingSnapshot = nil
+                return
+            }
+            if let pendingSnapshot, Self.same(current as NSDictionary, pendingSnapshot as NSDictionary) {
+                return
+            }
+        } else if Self.same(current as NSDictionary, lastSyncedSnapshot as NSDictionary) {
+            return
+        }
+        pendingSnapshot = current
+        localChangeTask?.cancel()
+        localChangeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(20))
+            guard !Task.isCancelled, let self else { return }
+            self.localChangeTask = nil
+            self.pendingSnapshot = nil
+            self.reconcile()
+        }
     }
 
     private static let shadowKey = "icloud.valuesWhenTurnedOff"
@@ -107,7 +143,14 @@ final class SettingsSync {
     private var changedWhileOff: Set<String> = []
 
     private func syncedValues() -> [String: Any] {
-        defaults.dictionaryRepresentation().filter { isSynced($0.key) }
+        if prefixes.isEmpty {
+            var values: [String: Any] = [:]
+            for key in keys.union(perEntry) {
+                if let value = defaults.object(forKey: key) { values[key] = value }
+            }
+            return values
+        }
+        return defaults.dictionaryRepresentation().filter { isSynced($0.key) }
     }
 
     private func keysChangedSinceShadow() -> Set<String> {
@@ -118,7 +161,7 @@ final class SettingsSync {
     }
 
     private func isSynced(_ key: String) -> Bool {
-        keys.contains(key) || prefixes.contains { key.hasPrefix($0) }
+        keys.contains(key) || perEntry.contains(key) || prefixes.contains { key.hasPrefix($0) }
     }
 
     private static func stampKey(_ key: String) -> String { "at." + key }
@@ -129,6 +172,9 @@ final class SettingsSync {
 
     /// Brings both sides into step, key by key.
     func reconcile() {
+        localChangeTask?.cancel()
+        localChangeTask = nil
+        pendingSnapshot = nil
         guard isEnabled, isStarted else { return }
         // A change that arrives while this runs is taken in a pass of its
         // own afterwards, not in the middle of this one.
@@ -142,7 +188,12 @@ final class SettingsSync {
             }
         }
         let cloudKeys = cloud.keys.filter { !$0.hasPrefix("at.") && isSynced($0) }
-        let localKeys = defaults.dictionaryRepresentation().keys.filter(isSynced)
+        let localKeys: [String]
+        if prefixes.isEmpty {
+            localKeys = keys.filter { defaults.object(forKey: $0) != nil }
+        } else {
+            localKeys = defaults.dictionaryRepresentation().keys.filter(isSynced)
+        }
         var pulled: [String] = []
         var pushedAny = false
         // The per-entry keys always, present or not: a device that has
@@ -180,6 +231,7 @@ final class SettingsSync {
                 pushedAny = true
             }
         }
+        lastSyncedSnapshot = syncedValues()
         if pushedAny { cloud.synchronize() }
         if !pulled.isEmpty { onPulled?(pulled) }
     }
@@ -202,14 +254,19 @@ final class SettingsSync {
     /// app's own value on the device is rebuilt from them.
     private func reconcileEntries(of key: String) -> (pulled: Bool, pushed: Bool) {
         let local = defaults.object(forKey: key)
+        let theirs = cloudEntries(key)
+        if let cached = entryCaches[key],
+           Self.same(local, cached.local),
+           Self.same(theirs as NSDictionary, cached.remote as NSDictionary) {
+            return (false, false)
+        }
         let isList = perEntryLists.contains(key)
         let current: [String: Any] = (local as? [String: Any]) ?? Dictionary(uniqueKeysWithValues: ((local as? [String]) ?? []).map { ($0, true as Any) })
-        let known = defaults.dictionary(forKey: entriesKey(key)) as? Entries
+        let known = entryCaches[key]?.known ?? (defaults.dictionary(forKey: entriesKey(key)) as? Entries)
         // What this device has not synced before is older than anything
         // with a time: on a first sync the two sides are combined, and
         // where they differ the cloud's entry stands.
         let clock = now().timeIntervalSince1970
-        let theirs = cloudEntries(key)
         // A change made here is later than what it changes, whatever
         // this device's clock says: a clock that runs behind must not
         // have its own change undone by the entry it just replaced.
@@ -239,17 +296,26 @@ final class SettingsSync {
 
         let kept = merged.compactMapValues { $0["v"] }
         var result = (pulled: false, pushed: false)
+        var nextLocal = local
         isApplying = true
         if !Self.same(kept as NSDictionary, current as NSDictionary) {
-            if kept.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(isList ? kept.keys.sorted() as Any : kept as Any, forKey: key) }
+            if kept.isEmpty {
+                defaults.removeObject(forKey: key)
+                nextLocal = nil
+            } else {
+                let value: Any = isList ? kept.keys.sorted() : kept
+                defaults.set(value, forKey: key)
+                nextLocal = value
+            }
             result.pulled = true
         }
         if !Self.same(merged as NSDictionary, (known ?? [:]) as NSDictionary) || known == nil { defaults.set(merged, forKey: entriesKey(key)) }
         isApplying = false
-        if !Self.same(merged as NSDictionary, theirs as NSDictionary), Self.size(of: merged) <= Self.largestValue {
+        if !Self.same(merged as NSDictionary, theirs as NSDictionary) {
             cloud.set(merged, forKey: key)
             result.pushed = true
         }
+        entryCaches[key] = EntryCache(local: nextLocal, remote: result.pushed ? merged : theirs, known: merged)
         return result
     }
 
@@ -320,64 +386,4 @@ final class UbiquitousCloudStore: CloudKeyValueStore {
     }
     var keys: [String] { Array(store.dictionaryRepresentation.keys) }
     func synchronize() { store.synchronize() }
-}
-
-/// A cloud for tests: every store made from one `Account` sees the
-/// others' writes, as devices on one iCloud account do. Like the real
-/// store, writes travel in batches: nothing leaves a device until it
-/// synchronizes, and another device hears of a batch once, afterwards.
-@MainActor
-final class InMemoryCloudStore: CloudKeyValueStore {
-    @MainActor
-    final class Account {
-        fileprivate var values: [String: Any] = [:]
-        fileprivate var devices: [InMemoryCloudStore] = []
-        /// False while "the network is down": batches wait for `deliver()`.
-        var isReachable = true
-        fileprivate var undelivered: [(InMemoryCloudStore, [(String, Any?)])] = []
-
-        func device() -> InMemoryCloudStore {
-            let device = InMemoryCloudStore(account: self)
-            devices.append(device)
-            return device
-        }
-
-        func deliver() {
-            isReachable = true
-            let waiting = undelivered
-            undelivered = []
-            for (device, batch) in waiting { apply(batch, from: device) }
-        }
-
-        fileprivate func apply(_ batch: [(String, Any?)], from device: InMemoryCloudStore) {
-            guard !batch.isEmpty else { return }
-            for (key, value) in batch { values[key] = value }
-            for other in devices where other !== device {
-                for (key, value) in batch { other.local[key] = value }
-                other.onExternalChange?()
-            }
-        }
-    }
-
-    private let account: Account
-    fileprivate var local: [String: Any] = [:]
-    private var unsent: [(String, Any?)] = []
-    var onExternalChange: (() -> Void)?
-
-    fileprivate init(account: Account) {
-        self.account = account
-        local = account.values
-    }
-
-    func object(forKey key: String) -> Any? { local[key] }
-    func set(_ value: Any?, forKey key: String) {
-        local[key] = value
-        unsent.append((key, value))
-    }
-    var keys: [String] { Array(local.keys) }
-    func synchronize() {
-        let batch = unsent
-        unsent = []
-        if account.isReachable { account.apply(batch, from: self) } else if !batch.isEmpty { account.undelivered.append((self, batch)) }
-    }
 }

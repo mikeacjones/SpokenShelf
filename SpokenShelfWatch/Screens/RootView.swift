@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfWatchCore
 
 /// Two pages, swiped or scrolled with the crown: Now Playing and the
 /// Shelf. The app opens on Now Playing when the phone has a book loaded,

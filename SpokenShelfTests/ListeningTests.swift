@@ -1,4 +1,6 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
@@ -122,11 +124,11 @@ final class ProgressJournalTests: XCTestCase {
         }
         let stretches = ProgressJournal.stretches(from: [e(1, "x", 0), e(2, "x", 1), e(3, "y", 2), e(4, "x", 30), e(5, "x", 31)])
         XCTAssertEqual(stretches.map { $0.map(\.seq) }, [[1, 2], [3], [4, 5]])
-        let payload = ProgressJournal.payload(for: stretches[0], item: nil, deviceID: "d")
+        let payload = ProgressJournal.payload(for: stretches[0], item: nil, deviceID: "d", deviceModel: "iPhone")
         XCTAssertEqual(payload?.timeListening, 120)
         XCTAssertEqual(payload?.currentTime, 60)
         XCTAssertEqual(payload?.playMethod, 3)
-        XCTAssertEqual(payload?.id, ProgressJournal.payload(for: stretches[0], item: nil, deviceID: "d")?.id, "stable id for retries")
+        XCTAssertEqual(payload?.id, ProgressJournal.payload(for: stretches[0], item: nil, deviceID: "d", deviceModel: "iPhone")?.id, "stable id for retries")
     }
 }
 
@@ -140,7 +142,7 @@ final class OfflineListeningUploadTests: XCTestCase {
     override func setUp() async throws {
         journal = ProgressJournal(database: try LibraryDatabase.temporary())
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d")
+        engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { "t" }, deviceID: "d", deviceModel: "iPhone")
         engine.journal = journal
         engine.progressStore = PlaybackProgressStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         journal.append(itemID: "b", position: 60, duration: 600, listened: 60, sessionID: nil, sessionOpen: false, wallTime: 1_000)
@@ -185,7 +187,7 @@ final class OfflineListeningUploadTests: XCTestCase {
     func test_anUploadStopsWhenTheAccountChangesUnderIt() async {
         nonisolated(unsafe) var token = "root"
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { token }, deviceID: "d")
+        let engine = PlayerEngine(service: { LibraryService(client: client) }, tokenProvider: { token }, deviceID: "d", deviceModel: "iPhone")
         engine.progressStore = PlaybackProgressStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         engine.progressStore.save(itemId: "pride", duration: 600, currentTime: 77, isFinished: false, pendingSync: true, updatedAt: 1_000)
         engine.progressStore.save(itemId: "scarlet", duration: 600, currentTime: 88, isFinished: false, pendingSync: true, updatedAt: 2_000)
@@ -640,6 +642,24 @@ final class SleepTimerTests: XCTestCase {
         timer.startEndOfChapter()
         XCTAssertEqual(timer.mode, .off)
     }
+
+    func test_withoutAShakeDetectorSupportsShakeIsFalseAndShakesDoNothing() {
+        XCTAssertTrue(timer.supportsShake)
+
+        let padTimer = SleepTimer(shake: nil, now: { [unowned self] in self.clock })
+        padTimer.host = host
+        padTimer.shakeEnabled = true
+        var extended = 0
+        padTimer.onExtended = { extended += 1 }
+        XCTAssertFalse(padTimer.supportsShake)
+
+        padTimer.start(minutes: 1)
+        clock = clock.addingTimeInterval(30)
+        padTimer.tick()
+        padTimer.handleShake()
+        XCTAssertEqual(padTimer.remaining ?? 0, 30, accuracy: 0.01)
+        XCTAssertEqual(extended, 0)
+    }
 }
 
 final class ScrubberRangeTests: XCTestCase {
@@ -760,7 +780,7 @@ final class ListeningUploadTests: XCTestCase {
 
     private func upload() -> ListeningUpload {
         let client = offlineClient(config: ServerConfig(url: "https://offline.example.com", username: "u"), token: "t")
-        return ListeningUpload(service: LibraryService(client: client), progress: progress, journal: journal, deviceID: "d")
+        return ListeningUpload(service: LibraryService(client: client), progress: progress, journal: journal, deviceID: "d", deviceModel: "iPhone")
     }
 
     func test_withNothingSavedThereIsNothingToSendAndTheServerIsNotAsked() async {
@@ -854,10 +874,10 @@ final class ListeningUploadTests: XCTestCase {
         let other = ProgressJournal(database: try LibraryDatabase.temporary())
         journal.append(itemID: "b", position: 60, duration: 600, listened: 60, sessionID: nil, sessionOpen: false, wallTime: 1_000_000)
         other.append(itemID: "b", position: 10, duration: 600, listened: 10, sessionID: nil, sessionOpen: false, wallTime: 2_000_000)
-        let mine = try XCTUnwrap(ProgressJournal.payload(for: journal.unsynced(), item: nil, deviceID: "device-1"))
-        let theirs = try XCTUnwrap(ProgressJournal.payload(for: other.unsynced(), item: nil, deviceID: "device-1"))
+        let mine = try XCTUnwrap(ProgressJournal.payload(for: journal.unsynced(), item: nil, deviceID: "device-1", deviceModel: "iPhone"))
+        let theirs = try XCTUnwrap(ProgressJournal.payload(for: other.unsynced(), item: nil, deviceID: "device-1", deviceModel: "iPhone"))
         XCTAssertNotEqual(mine.id, theirs.id)
-        let again = try XCTUnwrap(ProgressJournal.payload(for: journal.unsynced(), item: nil, deviceID: "device-1"))
+        let again = try XCTUnwrap(ProgressJournal.payload(for: journal.unsynced(), item: nil, deviceID: "device-1", deviceModel: "iPhone"))
         XCTAssertEqual(mine.id, again.id, "and a retry is still the same session")
     }
 

@@ -26,6 +26,7 @@ public final class DeviceLog {
     @ObservationIgnored private let capacity: Int
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var nextID = 0
+    @ObservationIgnored private var diskLines = 0
 
     /// - Parameter file: Where lines are appended so they survive a
     ///   relaunch; nil keeps them in memory only.
@@ -34,10 +35,15 @@ public final class DeviceLog {
         self.capacity = capacity
         self.now = now
         if let file, let saved = try? String(contentsOf: file, encoding: .utf8) {
-            for line in saved.split(separator: "\n").suffix(capacity) {
+            let lines = saved.split(separator: "\n")
+            diskLines = lines.count
+            for line in lines.suffix(capacity) {
                 let parts = line.split(separator: "\t", maxSplits: 1)
                 guard parts.count == 2, let seconds = Double(parts[0]) else { continue }
                 append(Entry(id: nextID, date: Date(timeIntervalSince1970: seconds), text: String(parts[1])))
+            }
+            if diskLines > capacity * 2 {
+                rewriteDisk(to: file)
             }
         }
     }
@@ -47,7 +53,11 @@ public final class DeviceLog {
         append(entry)
         onLine?(entry.text)
         guard let file else { return }
-        let line = "\(entry.date.timeIntervalSince1970)\t\(entry.text.replacingOccurrences(of: "\n", with: " "))\n"
+        if diskLines >= capacity * 2 {
+            rewriteDisk(to: file)
+            return
+        }
+        let line = formatLine(entry)
         if let handle = try? FileHandle(forWritingTo: file) {
             defer { try? handle.close() }
             _ = try? handle.seekToEnd()
@@ -55,11 +65,23 @@ public final class DeviceLog {
         } else {
             try? Data(line.utf8).write(to: file, options: .atomic)
         }
+        diskLines += 1
     }
 
     public func clear() {
         entries = []
+        diskLines = 0
         if let file { try? FileManager.default.removeItem(at: file) }
+    }
+
+    private func formatLine(_ entry: Entry) -> String {
+        "\(entry.date.timeIntervalSince1970)\t\(entry.text.replacingOccurrences(of: "\n", with: " "))\n"
+    }
+
+    private func rewriteDisk(to file: URL) {
+        let content = entries.map(formatLine).joined()
+        try? Data(content.utf8).write(to: file, options: .atomic)
+        diskLines = entries.count
     }
 
     private func append(_ entry: Entry) {

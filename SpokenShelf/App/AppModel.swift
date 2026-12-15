@@ -4,6 +4,7 @@ import ShelfCore
 import SwiftUI
 import UIKit
 import Network
+import ShelfPhoneCore
 
 /// Typed navigation destinations, shared by every tab's stack.
 enum Route: Hashable {
@@ -52,6 +53,7 @@ final class AppModel {
     @ObservationIgnored let journal: ProgressJournal
     @ObservationIgnored let nowPlaying: NowPlayingPublishing
     @ObservationIgnored let isDemo: Bool
+    @ObservationIgnored let device: AppDevice
 
     // MARK: UI state
 
@@ -59,13 +61,38 @@ final class AppModel {
     var homePath = NavigationPath()
     var libraryPath = NavigationPath()
     var searchPath = NavigationPath()
-    var isPlayerPresented = false
+    let playerPresentation = PlayerPresentation()
+    var isPlayerPresented = false {
+        didSet {
+            if !isPlayerPresented {
+                playerPresentation.closeAll()
+            }
+        }
+    }
     var isSettingsPresented = false
+    /// Re-authentication sheet presented on `AppShell` from Home's expired-session notice.
+    var isSigningInAgain = false
+    /// Up Next editor sheet presented on `AppShell` from Home's Up Next shelf.
+    var isEditingUpNext = false
+    /// Downloads popover presented from Home's toolbar indicator.
+    var isShowingDownloads = false
+    /// Genres or Tags filter popover presented from Library's toolbar options menu.
+    var libraryLabelPicker: LibraryLabelGroup?
     /// Player Lock: on-screen and remote controls except play/pause are
     /// disabled until unlocked with a long press.
     var isPlayerLocked = false {
-        didSet { applyRemotePolicy() }
+        didSet {
+            if isPlayerLocked {
+                playerPresentation.closeAll()
+            }
+            applyRemotePolicy()
+            if isPlayerLocked != oldValue {
+                publishWidgetSnapshot(force: true)
+            }
+        }
     }
+    /// App Group directory for widget snapshots and thumbnails; injectable for tests.
+    @ObservationIgnored var widgetContainerURL: URL? = WidgetSnapshot.containerURL
     /// Set when another account's model is about to take over, so CarPlay
     /// can start over from that one.
     private(set) var isReplaced = false
@@ -80,7 +107,7 @@ final class AppModel {
     /// The player or a sheet is up, over whatever page the tabs show.
     /// Every full-screen cover and sheet `AppShell` presents belongs here.
     var coversPages: Bool {
-        isPlayerPresented || isSettingsPresented || addingToList != nil || fixingMatch != nil || editingTags != nil
+        isPlayerPresented || isSettingsPresented || isSigningInAgain || isEditingUpNext || addingToList != nil || fixingMatch != nil || editingTags != nil
     }
     /// Showing how to put the app on a paired watch that lacks it.
     var isExplainingWatchInstall = false
@@ -110,8 +137,7 @@ final class AppModel {
     /// SpokenShelf on the watch, reachable or not, and not in the demo
     /// library, which a watch cannot sign in to. UI tests run the demo
     /// with a stand-in watch (`-pretendWatch`).
-    var showsWatchBooks: Bool { watchStorage.hasWatchApp && (!isDemo || Self.pretendsWatch) }
-    static let pretendsWatch = ProcessInfo.processInfo.arguments.contains("-pretendWatch")
+    var showsWatchBooks: Bool { watchStorage.hasWatchApp && (!isDemo || device.pretendsWatch) }
     /// A book's state with the watch, as covers and rows show it: nothing
     /// where the watch's books are not shown.
     func watchState(of id: String) -> WatchStorageOnPhone.BookState {
@@ -142,12 +168,18 @@ final class AppModel {
         self.init(environment: isDemo ? .demo : .live())
     }
 
-    init(environment: AccountEnvironment) {
+    init(environment: AccountEnvironment, device: AppDevice = .current) {
         self.environment = environment
         self.isDemo = environment.isDemo
+        self.device = device
         PerfSignpost.beginLaunch()
         let keychain = environment.keychain
-        if environment.isDemo, !DemoMode.keepsState { DemoMode.resetLocalState(keychain: keychain) }
+        #if DEBUG
+        let shouldResetDemo = environment.isDemo && !DemoMode.keepsState
+        #else
+        let shouldResetDemo = environment.isDemo
+        #endif
+        if shouldResetDemo { DemoMode.resetLocalState(keychain: keychain) }
         let auth = environment.auth()
         let settings = SettingsStore(defaults: environment.settingsDefaults)
         let database: LibraryDatabase
@@ -168,17 +200,21 @@ final class AppModel {
             identifier: environment.downloadSessionIdentifier,
             localSourceProvider: environment.localMedia
         )
-        manager.prefetchCover = { url in Task { _ = await CoverImageCache.shared.load(url) } }
+        manager.prefetchCover = { url in
+            guard let bucketed = CoverURL.url(base: url, width: 600, scale: 2) else { return }
+            Task { _ = await CoverImageCache.shared.load(bucketed, maxPixel: 1200) }
+        }
         let engine = PlayerEngine(
             service: { LibraryService(client: auth.client) },
             tokenProvider: { auth.token },
             deviceID: DeviceID.current,
+            deviceModel: device.name,
             lifecycle: .iPhone
         )
         let outbox = Outbox(queue: PendingOperations(database: database))
         let history = PositionHistory(database: database)
         let journal = ProgressJournal(database: database)
-        let sleepTimer = SleepTimer(shake: MotionShakeDetector())
+        let sleepTimer = SleepTimer(shake: device.makeShakeDetector())
 
         self.auth = auth
         self.settings = settings
@@ -195,7 +231,11 @@ final class AppModel {
         self.journal = journal
         self.sleepTimer = sleepTimer
         self.nowPlaying = NowPlayingPublisherFactory.make(artwork: NowPlayingArtworkLoader(
-            cached: { CoverImageCache.shared.cached($0) }, fetch: { await CoverImageCache.shared.load($0) }))
+            cached: { url in CoverURL.url(base: url, width: 600, scale: 2).flatMap { CoverImageCache.shared.cached($0, maxPixel: 1200) } },
+            fetch: { url in
+                guard let bucketed = CoverURL.url(base: url, width: 600, scale: 2) else { return nil }
+                return await CoverImageCache.shared.load(bucketed, maxPixel: 1200)
+            }))
         self.bookmarks = BookmarkStore(database: database, outbox: outbox)
         self.bookLists = BookLists(database: database, outbox: outbox)
         // Known offline too, from the last time the server said.
@@ -214,7 +254,7 @@ final class AppModel {
         engine.speeds = SpeedStore(defaults: environment.settingsDefaults)
         engine.pauseMarker = PauseMarker(defaults: environment.defaults)
         engine.sleepTimer = sleepTimer
-        engine.sleepChimeURL = Bundle.main.url(forResource: "sleep-chime", withExtension: "m4a")
+        engine.sleepChimeURLProvider = { SleepChime.url() }
         if let localMedia = environment.localMedia { engine.localURLResolver = localMedia }
         engine.attach(nowPlaying: nowPlaying)
         wire()
@@ -310,7 +350,10 @@ final class AppModel {
         }
         player.onPositionSaved = { [weak self] id in
             self?.cache.refreshLocalProgress()
-            self?.downloads.markPlayed(id: id)
+            if let self, let record = self.downloads.record(for: id),
+               record.lastPlayedAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true {
+                self.downloads.markPlayed(id: id)
+            }
             self?.publishWidgetSnapshot()
         }
         player.onBookFinished = { [weak self] item in await self?.bookFinished(item) }
@@ -326,7 +369,44 @@ final class AppModel {
             // The widget's time left follows the time setting, at once.
             self?.publishWidgetSnapshot(force: true)
         }
+        observe({ $0.downloads.records }) { $0.downloadsChanged() }
+        observe({ $0.bookmarks.revision }) { $0.settleTranscriptions() }
+        observe({ $0.player.state }) { $0.publishWidgetSnapshot() }
+        observe({ $0.player.loadedItem?.id }) { $0.publishWidgetSnapshot(force: true) }
+        observe({ $0.player.rate }) { $0.publishWidgetSnapshot(force: true) }
+        observe({ $0.queue.itemIDs }) { if $0.isSignedIn { $0.publishWidgetSnapshot(force: true) } }
         applySettings()
+    }
+
+    @MainActor
+    private final class ObservedBox<Value> {
+        var value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    func observe<Value: Equatable>(
+        _ read: @escaping @MainActor @Sendable (AppModel) -> Value,
+        onChange: @escaping @MainActor @Sendable (AppModel) -> Void
+    ) {
+        armObserver(read, box: ObservedBox(read(self)), onChange: onChange)
+    }
+
+    private func armObserver<Value: Equatable>(
+        _ read: @escaping @MainActor @Sendable (AppModel) -> Value,
+        box: ObservedBox<Value>,
+        onChange: @escaping @MainActor @Sendable (AppModel) -> Void
+    ) {
+        withObservationTracking { _ = read(self) } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isReplaced else { return }
+                let next = read(self)
+                self.armObserver(read, box: box, onChange: onChange)
+                if next != box.value {
+                    box.value = next
+                    onChange(self)
+                }
+            }
+        }
     }
 
     func applySettings() {
@@ -416,7 +496,7 @@ final class AppModel {
         // UI tests have no paired watch: `-pretendWatch` puts a stand-in
         // at the other end of the link, which "downloads" what it is
         // asked for and reports it.
-        if Self.pretendsWatch {
+        if device.pretendsWatch {
             let (phoneWire, watchWire) = InMemoryWatchLinkTransport.pair()
             pretendWatch = PretendWatch(transport: watchWire) { [cache] in cache.book(id: $0)?.size ?? 0 }
             let bridge = WatchBridge(model: self, link: PhoneSideLink(transport: phoneWire))
@@ -523,6 +603,7 @@ final class AppModel {
         await auth.confirmUser()
         if wasOfflineUser, !isOfflineUser { liveUpdates.start() }
         reconcileSignedInAccount()
+        updateCoverBase()
         let svc = service
         await outbox.flush()
         await cache.refresh(service: svc, full: full)
@@ -539,6 +620,7 @@ final class AppModel {
         systemSearch.update(books: cache.books)
         removeFinishedDownloads()
         refreshWatchLists()
+        publishWidgetSnapshot(force: true)
         #if DEBUG
         pretendDownloadsIfRequested()
         #endif
@@ -586,6 +668,9 @@ final class AppModel {
         player.teardown(signingOut: erasing)
         pathMonitor?.cancel()
         pathMonitor = nil
+        if erasing {
+            clearWidgetSnapshot()
+        }
     }
 
     /// The user as the server has them: bookmarks and the series hidden
@@ -624,7 +709,13 @@ final class AppModel {
 
     /// The demo has no server to change, unless a test asks for one that
     /// plays along (`-demo-editing`).
-    var isDemoWithoutEditing: Bool { isDemo && !ProcessInfo.processInfo.arguments.contains("-demo-editing") }
+    var isDemoWithoutEditing: Bool {
+        #if DEBUG
+        isDemo && !ProcessInfo.processInfo.arguments.contains("-demo-editing")
+        #else
+        isDemo
+        #endif
+    }
 
     /// Applies the chosen parts of a match to a book on the server, then
     /// reads the library again so the book, its series and its author
@@ -742,8 +833,7 @@ final class AppModel {
         queue.removeAll()
         history.eraseAll()
         transcriptions = [:]
-        isPlayerPresented = false
-        isSettingsPresented = false
+        dismissModals()
         homePath = NavigationPath()
         libraryPath = NavigationPath()
         searchPath = NavigationPath()
@@ -760,6 +850,7 @@ final class AppModel {
         defaults.removeObject(forKey: Self.canUploadCoversKey)
         bookmarks.refresh()
         bookLists.refresh()
+        clearWidgetSnapshot()
     }
 
     // MARK: Preserving unsynced data across sign-out and address changes
@@ -831,6 +922,7 @@ final class AppModel {
         defaults.removeObject(forKey: Self.pausedBySignOutKey)
         bookmarks.refresh()
         bookLists.refresh()
+        clearWidgetSnapshot()
     }
 
     // MARK: Downloads across a sign-out
@@ -932,10 +1024,18 @@ final class AppModel {
         #endif
     }
 
+    private static var speechEngine: any SpeechEngine {
+        #if DEBUG
+        usesScriptedSpeech ? ScriptedSpeechEngine() : SystemSpeechEngine()
+        #else
+        SystemSpeechEngine()
+        #endif
+    }
+
     @ObservationIgnored lazy var transcriber = PassageTranscriber(
         tracks: { [weak self] itemID in await self?.downloadedTracks(of: itemID) },
         language: { [weak self] itemID in await self?.knownBook(id: itemID)?.media.metadata.language },
-        engine: Self.usesScriptedSpeech ? ScriptedSpeechEngine() : SystemSpeechEngine()
+        engine: Self.speechEngine
     )
 
     // MARK: Up Next
@@ -1037,17 +1137,19 @@ final class AppModel {
             player.seek(to: 0, cause: .reload)
         }
         cache.refreshLocalProgress()
-        outbox.submit(.progress(itemID: item.id, update: ProgressPatch(
+        outbox.submit(.progress(itemID: item.id, update: MediaProgressUpdate(
             duration: item.duration > 0 ? item.duration : nil,
             currentTime: finished ? item.duration : 0, progress: finished ? 1 : 0, isFinished: finished
         )))
         if finished { removeFinishedDownloads() }
         refreshWatchLists()
+        publishWidgetSnapshot(force: true)
     }
 
     func removeFromContinue(_ item: LibraryItem) {
         cache.applyProgressEdit(itemID: item.id) { $0.hideFromContinueListening = true }
-        outbox.submit(.progress(itemID: item.id, update: ProgressPatch(hideFromContinueListening: true)))
+        outbox.submit(.progress(itemID: item.id, update: MediaProgressUpdate(hideFromContinueListening: true)))
+        publishWidgetSnapshot(force: true)
     }
 
     /// Takes the series this book stands for off Home's Continue Series
@@ -1207,18 +1309,35 @@ final class AppModel {
         if liveUpdates.isRunning { liveUpdates.start() }
     }
 
+    /// Builds the ordered cover preload requests for visible Home sections
+    /// and the top of the Library at their actual displayed cover widths.
+    func coverPreloadRequests(canvas: CoverPreloader.Canvas? = nil, scale: CGFloat? = nil) -> [CoverRequest] {
+        guard LibraryService.coverBase != nil, !cache.books.isEmpty else { return [] }
+        let options = LibraryOptions.load(libraryID: cache.selectedLibraryID, defaults: settingsDefaults)
+        let library = options.scope == .books ? libraryBooks(options) : []
+        let home = homeSections()
+        let shelves = settings.homeLayout
+            .shown(offline: cache.isOffline)
+            .map { home.items(for: $0) }
+            .filter { !$0.isEmpty }
+        let activeCanvas = canvas ?? CoverPreloader.currentCanvas(homeShowsList: settings.homeShowsList)
+        return CoverPreloader.requests(
+            shelves: shelves,
+            library: library,
+            libraryIsGrid: options.grid,
+            gridWidth: CoverPreloader.gridCellWidth(),
+            canvas: activeCanvas,
+            scale: scale ?? CoverPreloader.screenScale
+        )
+    }
+
     /// Starts loading the covers Home and the top of the Library will
     /// show, in the Library's saved order. Called at launch (from the
     /// cache, before any sync) and after each sync brings new books.
     func preloadCovers() {
-        guard LibraryService.coverBase != nil, !cache.books.isEmpty else { return }
-        let options = LibraryOptions.load(libraryID: cache.selectedLibraryID, defaults: settingsDefaults)
-        let library = options.scope == .books ? libraryBooks(options) : []
-        let home = homeSections()
-        CoverImageCache.shared.preload(CoverPreloader.requests(
-            shelves: [home.upNext, home.continueListening, home.continueSeries, home.recentlyAdded],
-            library: library, libraryIsGrid: options.grid,
-            gridWidth: CoverPreloader.gridCellWidth(), scale: CoverPreloader.screenScale))
+        let requests = coverPreloadRequests()
+        guard !requests.isEmpty else { return }
+        CoverImageCache.shared.preload(requests)
     }
 
     func updateCoverBase() {

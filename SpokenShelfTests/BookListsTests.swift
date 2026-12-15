@@ -1,9 +1,11 @@
 import XCTest
+@testable import ShelfWatchCore
+@testable import ShelfPhoneCore
 @testable import SpokenShelf
 @testable import ShelfCore
 
 /// A server's playlists and collections in memory, answering the requests
-/// captured from Audiobookshelf 2.38.0 (see ss-6nh.1).
+/// captured from Audiobookshelf 2.38.0.
 final class FakeListServer: @unchecked Sendable {
     struct Stored {
         var id: String

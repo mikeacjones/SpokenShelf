@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Library options, persisted per library.
 struct LibraryOptions: Codable, Equatable {
@@ -132,7 +133,7 @@ enum LibraryQuery {
         return sorted(filtered, by: sort, progress: progress)
     }
 
-    static func sorted(_ books: [LibraryItem], by sort: LibraryOptions.Sort, progress: [String: MediaProgress]) -> [LibraryItem] {
+    static func sorted(_ books: [LibraryItem], by sort: LibraryOptions.Sort, progress: [String: MediaProgress] = [:]) -> [LibraryItem] {
         func titleKey(_ b: LibraryItem) -> String { b.media.metadata.titleIgnorePrefix ?? SortKey.ignoringArticle(b.title) }
         let byTitle: (LibraryItem, LibraryItem) -> Bool = {
             titleKey($0).localizedStandardCompare(titleKey($1)) == .orderedAscending
@@ -163,8 +164,19 @@ struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(LibraryCache.self) private var cache
     @Environment(Accounts.self) private var accounts
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var options = LibraryOptions()
-    @State private var picking: LabelGroup?
+
+    static func labelPickerPopoverSize(isRegular: Bool, isAccessibilitySize: Bool) -> PopoverSize? {
+        guard isRegular else { return nil }
+        return PopoverSize(
+            minWidth: 340,
+            idealWidth: isAccessibilitySize ? 480 : 380,
+            minHeight: 360,
+            idealHeight: isAccessibilitySize ? 520 : 460
+        )
+    }
 
     var body: some View {
         Group {
@@ -222,9 +234,11 @@ struct LibraryView: View {
                 ForEach(LibraryOptions.Scope.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
+            .accessibilityIdentifier("library.scope")
+            .frame(maxWidth: 480)
             .padding(.horizontal)
             .padding(.bottom, Spacing.s)
-            .accessibilityIdentifier("library.scope")
+            .frame(maxWidth: .infinity)
         }
         .onAppear { options = LibraryOptions.load(libraryID: cache.selectedLibraryID, defaults: model.settingsDefaults) }
         .onChange(of: cache.selectedLibraryID) { _, id in options = LibraryOptions.load(libraryID: id, defaults: model.settingsDefaults) }
@@ -233,13 +247,6 @@ struct LibraryView: View {
         // it back.
         .onChange(of: [cache.genres, cache.tags]) { options = LibraryOptions.load(libraryID: cache.selectedLibraryID, defaults: model.settingsDefaults) }
         .onChange(of: options) { _, new in new.save(libraryID: cache.selectedLibraryID, defaults: model.settingsDefaults) }
-        .sheet(item: $picking) { group in
-            LabelPicker(group: group, names: group == .genres ? cache.genres.names : cache.tags.names,
-                        saved: group == .genres ? $options.genres : $options.tags)
-                // Half height first, so the Library is seen changing above.
-                .presentationDetents([.medium, .large])
-                .themed()
-        }
     }
 
     private var filter: LibraryOptions.Filter { options.filter(showingWatch: model.showsWatchBooks) }
@@ -272,7 +279,8 @@ struct LibraryView: View {
     }
 
     private var optionsMenu: some View {
-        Menu {
+        @Bindable var model = model
+        return Menu {
             if options.scope == .books {
                 Picker("Sort", selection: $options.sort) {
                     ForEach(LibraryOptions.Sort.allCases) { Text($0.label).tag($0) }
@@ -282,8 +290,8 @@ struct LibraryView: View {
                         if option != .onWatch || model.showsWatchBooks { Text(option.label).tag(option) }
                     }
                 }
-                if !cache.genres.names.isEmpty { Button("Genres…", systemImage: "theatermasks") { picking = .genres } }
-                if !cache.tags.names.isEmpty { Button("Tags…", systemImage: "tag") { picking = .tags } }
+                if !cache.genres.names.isEmpty { Button("Genres…", systemImage: "theatermasks") { model.libraryLabelPicker = .genres } }
+                if !cache.tags.names.isEmpty { Button("Tags…", systemImage: "tag") { model.libraryLabelPicker = .tags } }
             } else {
                 Text("Sorted by name")
             }
@@ -293,10 +301,22 @@ struct LibraryView: View {
         .accessibilityLabel("Sort and filter")
         .accessibilityValue(([options.sort.label, filter.label] + genres + tags).joined(separator: ", "))
         .accessibilityIdentifier("library.options")
+        .popover(item: $model.libraryLabelPicker) { group in
+            LabelPicker(group: group, names: group == .genres ? cache.genres.names : cache.tags.names,
+                        saved: group == .genres ? $options.genres : $options.tags)
+                .popoverFrame(Self.labelPickerPopoverSize(
+                    isRegular: sizeClass == .regular,
+                    isAccessibilitySize: typeSize.isAccessibilitySize
+                ))
+                .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .themed()
+        }
     }
 }
 
-private enum LabelGroup: String, Identifiable {
+enum LibraryLabelGroup: String, Identifiable {
     case genres = "Genres", tags = "Tags"
     var id: Self { self }
 }
@@ -306,7 +326,7 @@ private enum LabelGroup: String, Identifiable {
 /// updates behind it. A submenu could not: each tick rebuilt it and the
 /// system scrolled it elsewhere.
 private struct LabelPicker: View {
-    let group: LabelGroup
+    let group: LibraryLabelGroup
     let names: [String]
     /// The saved names, which may include some this library does not list.
     @Binding var saved: [String]
@@ -359,7 +379,6 @@ enum BookmarkSort: String, CaseIterable, Identifiable {
 /// action and deep links.
 struct BookmarksView: View {
     @Environment(AppModel.self) private var model
-    @Environment(LibraryCache.self) private var cache
     @Environment(BookmarkStore.self) private var bookmarks
     @AppStorage("bookmarks.sort") private var sort = BookmarkSort.newest
 
@@ -369,9 +388,11 @@ struct BookmarksView: View {
             if entries.isEmpty {
                 ContentUnavailableView("No Bookmarks", systemImage: "bookmark",
                                        description: Text("Bookmarks you add in the player are listed here."))
+                    .emptyStateBottomOffset()
                     .themedScreen()
             } else {
                 BookmarkList(groups: BookmarkGroup.byBook(entries)) { model.play(bookmark: $0.bookmark) }
+                    .readableListWidth()
             }
         }
         .accessibilityIdentifier("library.bookmarks")
@@ -425,55 +446,87 @@ struct BooksCollection: View {
     let emptyMessage: String
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.displayScale) private var displayScale
     @State private var gridCellWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
 
     /// Loads the covers a scroll is about to reach, so they are in memory
     /// when their cells appear and no placeholder is drawn.
-    private func preloadCovers(after item: LibraryItem, width: CGFloat) {
-        guard width > 0, let index = books.firstIndex(where: { $0.id == item.id }) else { return }
-        if grid { CoverPreloader.rememberGridCellWidth(width) }
-        let ahead = books[(index + 1)...].prefix(CoverPreloader.scrollAhead)
+    private func preloadCovers(after index: Int, width: CGFloat) {
+        guard width > 0 else { return }
+        let columns: Int?
+        if grid {
+            CoverPreloader.rememberGridCellWidth(width)
+            columns = containerWidth > 0
+                ? CoverSize.gridColumns(
+                    containerWidth: containerWidth,
+                    isRegular: sizeClass == .regular,
+                    isAccessibilitySize: typeSize.isAccessibilitySize
+                )
+                : nil
+        } else {
+            columns = nil
+        }
+        let ahead = CoverPreloader.ahead(after: index, in: books, count: CoverPreloader.scrollAhead(columns: columns))
         CoverImageCache.shared.preload(ahead.compactMap { CoverRequest(item: $0, width: width, scale: displayScale) })
     }
 
     // The empty message lies in the same, empty grid or list, so a long
-    // one scrolls. The padding: the scroll view is not inset for the mini
-    // player above a full-size tab bar.
+    // one scrolls. In compact width, the bottom padding clears the mini
+    // player above a full-size tab bar; in regular width it applies only
+    // while a book is loaded in the floating mini player.
     @ViewBuilder private var empty: some View {
-        if books.isEmpty { ContentUnavailableView(emptyMessage, systemImage: "books.vertical").padding(.bottom, 48) }
+        if books.isEmpty {
+            ContentUnavailableView(emptyMessage, systemImage: "books.vertical")
+                .emptyStateBottomOffset(compact: 48)
+        }
     }
 
     var body: some View {
+        let isRegular = sizeClass == .regular
+        let margin = Spacing.margin(isRegular: isRegular)
+        let gridMinimum = CoverSize.gridMinimum(isRegular: isRegular, isAccessibilitySize: typeSize.isAccessibilitySize)
         if grid {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : CoverSize.gridMinimum),
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: gridMinimum),
                                              spacing: Spacing.l, alignment: .top)],
                           spacing: Spacing.xl) {
-                    ForEach(books) { item in
+                    ForEach(Array(books.enumerated()), id: \.element.id) { index, item in
                         BookLink(item: item) { BookGridCell(item: item) }
                             .bookMenu(item)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridCellWidth = $0 }
-                            .onAppear { preloadCovers(after: item, width: gridCellWidth) }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                                if abs(gridCellWidth - newWidth) > 0.5 {
+                                    gridCellWidth = newWidth
+                                    CoverPreloader.rememberGridCellWidth(newWidth)
+                                }
+                            }
+                            .onAppear { preloadCovers(after: index, width: gridCellWidth) }
                     }
                 }
-                .padding(.horizontal)
-                .padding(.bottom)
+                .padding(.horizontal, margin)
+                .padding(.bottom, margin)
                 empty
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                if abs(containerWidth - newWidth) > 0.5 {
+                    containerWidth = newWidth
+                }
             }
             .defaultScrollAnchor(books.isEmpty ? .center : nil, for: .alignment)
             .accessibilityIdentifier("library.grid")
         } else {
             List {
-                ForEach(books) { item in
+                ForEach(Array(books.enumerated()), id: \.element.id) { index, item in
                     BookLink(item: item) { BookRow(item: item) }
                         .bookMenu(item)
                         .themedPlainRows()
-                        .onAppear { preloadCovers(after: item, width: CoverSize.row) }
+                        .onAppear { preloadCovers(after: index, width: CoverSize.row) }
                 }
                 empty.themedPlainRows()
             }
             .listStyle(.plain)
+            .readableListWidth()
             .defaultScrollAnchor(books.isEmpty ? .center : nil, for: .alignment)
             .accessibilityIdentifier("library.list")
         }
@@ -486,6 +539,7 @@ private struct SeriesList: View {
     var body: some View {
         if cache.series.isEmpty {
             ContentUnavailableView("No Series", systemImage: "square.stack")
+                .emptyStateBottomOffset()
         } else {
             List(cache.series) { series in
                 NavigationLink(value: Route.series(series.id)) {
@@ -494,6 +548,7 @@ private struct SeriesList: View {
                 .themedPlainRows()
             }
             .listStyle(.plain)
+            .readableListWidth()
             .accessibilityIdentifier("library.series")
         }
     }
@@ -502,17 +557,23 @@ private struct SeriesList: View {
 struct SeriesRow: View {
     let series: SeriesEntry
     @Environment(LibraryCache.self) private var cache
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        let isRegular = sizeClass == .regular
         let finished = series.books.filter { cache.progress(for: $0.bookID)?.isFinished == true }.count
-        HStack(spacing: Spacing.l) {
+        HStack(spacing: isRegular ? 20 : Spacing.l) {
             CoverStack(items: series.books.prefix(3).compactMap { cache.book(id: $0.bookID) })
-                .frame(width: 72, height: 64)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(series.name).font(.body.weight(.medium)).lineLimit(2)
-                Text("\(finished) of \(series.books.count) finished").font(.subheadline).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: isRegular ? 4 : 2) {
+                Text(series.name)
+                    .font(isRegular ? .title3.weight(.medium) : .body.weight(.medium))
+                    .lineLimit(2)
+                Text("\(finished) of \(series.books.count) finished")
+                    .font(isRegular ? .callout : .subheadline)
+                    .foregroundStyle(.secondary)
             }
         }
+        .padding(.vertical, isRegular ? 6 : 0)
         .themedText()
         .accessibilityElement(children: .combine)
     }
@@ -520,58 +581,90 @@ struct SeriesRow: View {
 
 /// Up to three covers fanned behind each other.
 struct CoverStack: View {
-    let items: [LibraryItem]
+    struct Metrics: Equatable {
+        let frameSize: CGSize
+        let coverSize: CGFloat
+        let cornerRadius: CGFloat
+        let offsetX: CGFloat
+        let offsetY: CGFloat
+        let shadowRadius: CGFloat
 
-    var body: some View {
-        ZStack(alignment: .leading) {
-            ForEach(Array(items.enumerated().reversed()), id: \.element.id) { index, item in
-                CoverImage(url: LibraryService.coverURL(for: item), title: item.title, cornerRadius: 5)
-                    .frame(width: 52, height: 52)
-                    .offset(x: CGFloat(index) * 9, y: CGFloat(index) * -3)
-                    .shadow(color: .black.opacity(0.15), radius: 2)
+        static func forSizeClass(isRegular: Bool) -> Metrics {
+            if isRegular {
+                Metrics(frameSize: CGSize(width: 116, height: 100), coverSize: 84, cornerRadius: 8, offsetX: 14, offsetY: -5, shadowRadius: 3)
+            } else {
+                Metrics(frameSize: CGSize(width: 72, height: 64), coverSize: 52, cornerRadius: 5, offsetX: 9, offsetY: -3, shadowRadius: 2)
             }
         }
+    }
+
+    let items: [LibraryItem]
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let metrics = Metrics.forSizeClass(isRegular: sizeClass == .regular)
+        ZStack(alignment: .leading) {
+            ForEach(Array(items.enumerated().reversed()), id: \.element.id) { index, item in
+                CoverImage(url: LibraryService.coverURL(for: item), title: item.title, cornerRadius: metrics.cornerRadius)
+                    .frame(width: metrics.coverSize, height: metrics.coverSize)
+                    .offset(x: CGFloat(index) * metrics.offsetX, y: CGFloat(index) * metrics.offsetY)
+                    .shadow(color: .black.opacity(0.15), radius: metrics.shadowRadius)
+            }
+        }
+        .frame(width: metrics.frameSize.width, height: metrics.frameSize.height)
         .accessibilityHidden(true)
     }
 }
 
-private struct AuthorList: View {
+struct AuthorList: View {
     @Environment(LibraryCache.self) private var cache
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        let isRegular = sizeClass == .regular
         if cache.authors.isEmpty {
             ContentUnavailableView("No Authors", systemImage: "person.2")
+                .emptyStateBottomOffset()
         } else {
             List(cache.authors) { author in
                 NavigationLink(value: Route.author(author.name)) {
-                    HStack(spacing: Spacing.m) {
+                    HStack(spacing: isRegular ? Spacing.l : Spacing.m) {
                         Monogram(name: author.name)
-                        VStack(alignment: .leading) {
-                            Text(author.name).font(.body.weight(.medium))
+                        VStack(alignment: .leading, spacing: isRegular ? 4 : nil) {
+                            Text(author.name)
+                                .font(isRegular ? .title3.weight(.medium) : .body.weight(.medium))
                             Text(author.numBooks == 1 ? "1 book" : "\(author.numBooks) books")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                                .font(isRegular ? .callout : .subheadline)
+                                .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(.vertical, isRegular ? 6 : 0)
                     .themedText()
                     .accessibilityElement(children: .combine)
                 }
                 .themedPlainRows()
             }
             .listStyle(.plain)
+            .readableListWidth()
             .accessibilityIdentifier("library.authors")
         }
     }
 }
 
 struct Monogram: View {
+    static func diameter(isRegular: Bool) -> CGFloat { isRegular ? 64 : 44 }
+
     let name: String
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        let isRegular = sizeClass == .regular
+        let size = Self.diameter(isRegular: isRegular)
         let letters = name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()
         Text(letters)
-            .font(.headline)
+            .font(isRegular ? .title2.weight(.semibold) : .headline)
             .foregroundStyle(.white)
-            .frame(width: 44, height: 44)
+            .frame(width: size, height: size)
             .background(Circle().fill(TitleCoverColor.color(for: name)))
             .accessibilityHidden(true)
     }
@@ -634,17 +727,17 @@ struct BookGroupView: View {
         case .author(let name):
             let key = name.lowercased()
             return LibraryQuery.sorted(cache.books.filter { $0.authorName.lowercased().components(separatedBy: ", ").contains(key) },
-                                       by: .title, progress: cache.progress)
+                                       by: .title)
         case .narrator(let name):
             let ids = Set(cache.narrators.first { $0.name.lowercased() == name.lowercased() }?.bookIDs ?? [])
-            return LibraryQuery.sorted(cache.books.filter { ids.contains($0.id) }, by: .title, progress: cache.progress)
+            return LibraryQuery.sorted(cache.books.filter { ids.contains($0.id) }, by: .title)
         case .genre(let name):
-            return LibraryQuery.sorted(cache.books.filter { $0.shownGenres.contains(name) }, by: .title, progress: cache.progress)
+            return LibraryQuery.sorted(cache.books.filter { $0.shownGenres.contains(name) }, by: .title)
         case .tag(let name):
-            return LibraryQuery.sorted(cache.books.filter { $0.shownTags.contains(name) }, by: .title, progress: cache.progress)
+            return LibraryQuery.sorted(cache.books.filter { $0.shownTags.contains(name) }, by: .title)
         case .downloaded:
             let books = downloads.completed.compactMap { cache.book(id: $0.id) ?? downloads.cachedItem(for: $0.id) }
-            return LibraryQuery.sorted(books, by: .title, progress: cache.progress)
+            return LibraryQuery.sorted(books, by: .title)
         }
     }
 }

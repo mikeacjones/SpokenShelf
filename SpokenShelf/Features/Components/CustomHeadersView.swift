@@ -1,5 +1,6 @@
 import ShelfCore
 import SwiftUI
+import ShelfPhoneCore
 
 /// Navigation row linking to `CustomHeadersView`, showing the configured
 /// header count when non-empty. Shared by `LoginView` and `SettingsView`.
@@ -78,6 +79,8 @@ struct CustomHeadersView: View {
                 Text("Added to every request to your server, for proxies that need them. Values are stored in the Keychain.")
             }
         }
+        .readableListWidth(maxWidth: ReadableListWidth.formMaxWidth)
+        .keepsNavigationBar()
         .navigationTitle("Custom Headers")
         .toolbar {
             if !rows.isEmpty { ToolbarItem(placement: .topBarTrailing) { EditButton() } }

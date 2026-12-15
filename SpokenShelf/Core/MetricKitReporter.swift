@@ -1,6 +1,7 @@
 import Foundation
 import MetricKit
 import ShelfCore
+import ShelfPhoneCore
 
 /// Feeds MetricKit's daily summaries into `DiagnosticsLog` for the
 /// diagnostics export. MetricKit does not exist on watchOS, so this stays
@@ -16,15 +17,26 @@ final class MetricKitReporter: NSObject, MXMetricManagerSubscriber, Sendable {
         let lines = payloads.map { payload -> String in
             var parts = ["Metrics \(payload.timeStampBegin.formatted(.iso8601))–\(payload.timeStampEnd.formatted(.iso8601))"]
             if let launch = payload.applicationLaunchMetrics {
-                let first = launch.histogrammedTimeToFirstDraw.bucketEnumerator.allObjects.count
-                parts.append("launch histogram buckets: \(first)")
+                parts.append(Self.summarize("launch", histogram: launch.histogrammedTimeToFirstDraw))
             }
             if let hangs = payload.applicationResponsivenessMetrics {
-                parts.append("hang buckets: \(hangs.histogrammedApplicationHangTime.bucketEnumerator.allObjects.count)")
+                parts.append(Self.summarize("hang", histogram: hangs.histogrammedApplicationHangTime))
             }
             return parts.joined(separator: "; ")
         }
         DiagnosticsLog.shared.recordMetrics(lines)
+    }
+
+    private static func summarize(_ label: String, histogram: MXHistogram<UnitDuration>) -> String {
+        var samples = 0
+        var maxMs = 0.0
+        for case let bucket as MXHistogramBucket<UnitDuration> in histogram.bucketEnumerator {
+            samples += bucket.bucketCount
+            if bucket.bucketCount > 0 {
+                maxMs = max(maxMs, bucket.bucketEnd.converted(to: .milliseconds).value)
+            }
+        }
+        return "\(label): \(samples) (up to \(Int(maxMs.rounded())) ms)"
     }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {

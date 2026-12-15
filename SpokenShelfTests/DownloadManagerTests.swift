@@ -72,7 +72,7 @@ final class FakeDownloadTransport: DownloadTransport {
 
     /// - Parameter spare: room set aside past the file's end, as APFS
     ///   leaves on a file that came in slowly.
-    func finish(_ id: Int, bytes: Int, status: Int = 200, expected: Int64? = nil, spare: Int = 0) {
+    func finish(_ id: Int, bytes: Int, status: Int = 200, expected: Int64? = nil, mimeType: String? = nil, spare: Int = 0) {
         guard let tag = active.removeValue(forKey: id) else { return }
         let file = staging.appendingPathComponent(UUID().uuidString)
         try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -83,7 +83,7 @@ final class FakeDownloadTransport: DownloadTransport {
             _ = fcntl(descriptor, F_PREALLOCATE, &room)
             close(descriptor)
         }
-        onEvent?(.finished(taskID: id, tag: tag.encoded, file: file, statusCode: status, expectedBytes: expected))
+        onEvent?(.finished(taskID: id, tag: tag.encoded, file: file, statusCode: status, expectedBytes: expected, mimeType: mimeType))
     }
 
     func fail(_ id: Int, code: Int = NSURLErrorNetworkConnectionLost, resumeData: Data? = nil) {
@@ -682,6 +682,78 @@ final class DownloadManagerTests: XCTestCase {
         transport.finish(try onlyTask("book"), bytes: 80, expected: 80)
         XCTAssertEqual(store.record(for: "book")?.status, .completed)
         _ = manager
+    }
+
+    /// Cached track metadata can go stale after an in-place edit on the server
+    /// (e.g. re-tagging or embedding cover art without rescanning). When the
+    /// HTTP response delivers the full length it promised, the download
+    /// succeeds and updates its recorded size to match what arrived.
+    func test_responseContentLengthOverridesStaleMetadataSize() async throws {
+        let manager = await makeManager()
+        // File shrank on disk since the last scan.
+        try start(manager, "smaller", parts: 1, size: 1000)
+        transport.finish(try onlyTask("smaller"), bytes: 860, expected: 860, mimeType: "audio/mp4")
+        let smaller = try XCTUnwrap(store.record(for: "smaller"))
+        XCTAssertEqual(smaller.status, .completed)
+        XCTAssertEqual(smaller.totalBytes, 860)
+        XCTAssertEqual(smaller.downloadedBytes, 860)
+
+        // File grew on disk since the last scan.
+        try start(manager, "larger", parts: 1, size: 1000)
+        transport.finish(try onlyTask("larger"), bytes: 1200, expected: 1200, mimeType: "audio/mp4")
+        let larger = try XCTUnwrap(store.record(for: "larger"))
+        XCTAssertEqual(larger.status, .completed)
+        XCTAssertEqual(larger.totalBytes, 1200)
+        XCTAssertEqual(larger.downloadedBytes, 1200)
+        _ = manager
+    }
+
+    func test_captivePortalHTMLOn200IsRetriedAndRejected() async throws {
+        let manager = await makeManager()
+        try start(manager, "portal", parts: 1, size: 1000)
+        for attempt in 1...6 {
+            await waitUntil("attempt \(attempt)") { self.transport.task(for: "portal", part: 1) != nil }
+            transport.finish(try onlyTask("portal"), bytes: 120, expected: 120, mimeType: "text/html")
+        }
+        await settle()
+        let record = try XCTUnwrap(store.record(for: "portal"))
+        XCTAssertEqual(record.status, .failed)
+        XCTAssertTrue(record.lastError?.contains("text/html") ?? false, record.lastError ?? "")
+        XCTAssertNil(store.localTracks(for: "portal"))
+        _ = manager
+    }
+
+    func test_emptyFileOn200IsRetriedAndRejected() async throws {
+        let manager = await makeManager()
+        try start(manager, "empty", parts: 1, size: 100)
+        transport.finish(try onlyTask("empty"), bytes: 0, expected: nil, mimeType: "audio/mp4")
+        await waitUntil("retry after empty") { self.transport.started.count == 2 }
+        XCTAssertTrue(store.record(for: "empty")?.lastError?.contains("empty") ?? false)
+        transport.finish(try onlyTask("empty"), bytes: 100, expected: 100, mimeType: "audio/mp4")
+        XCTAssertEqual(store.record(for: "empty")?.status, .completed)
+        _ = manager
+    }
+
+    func test_expectedFileSizeHandles200And206AndSkipsContentEncoded() throws {
+        let url = URL(string: "https://example.com/file.m4b")!
+        let ok200 = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "139954855"])
+        XCTAssertEqual(URLSessionDownloadTransport.expectedFileSize(from: ok200), 139_954_855)
+
+        let partial206 = HTTPURLResponse(
+            url: url,
+            statusCode: 206,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Range": "bytes 1000-139954854/139954855", "Content-Length": "139953855"]
+        )
+        XCTAssertEqual(URLSessionDownloadTransport.expectedFileSize(from: partial206), 139_954_855)
+
+        let gzipped = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Length": "50000", "Content-Encoding": "gzip"]
+        )
+        XCTAssertNil(URLSessionDownloadTransport.expectedFileSize(from: gzipped))
     }
 
     // MARK: Progress

@@ -156,9 +156,9 @@ public struct DownloadPart: Codable, Hashable, Sendable {
     public var state: State
     /// Token-free URL to fetch the file from. Nil only in old records.
     public var remoteURL: String?
-    /// The server's size for the file (`metadata.size` of the expanded
-    /// item's track). A received file of another size is treated as a
-    /// failed transfer.
+    /// The server's cached size for the file (`metadata.size` of the expanded
+    /// item's track), used for upfront progress and as a fallback check when
+    /// the HTTP response carries no length.
     public var expectedBytes: Int64?
     /// Failed attempts so far, for the retry limit.
     public var attempts: Int

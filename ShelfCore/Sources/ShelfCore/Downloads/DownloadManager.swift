@@ -112,8 +112,8 @@ public final class DownloadManager {
         public let fileName: String
         public let startOffset: Double
         public let duration: Double
-        /// The server's size for the file, used for progress up front and
-        /// to reject a short file.
+        /// The server's cached size for the file, used for progress up front
+        /// and as a fallback length check when the response omits one.
         public var expectedBytes: Int64? = nil
     }
 
@@ -497,7 +497,7 @@ public final class DownloadManager {
                 return
             }
             if let staged {
-                self.handle(.finished(taskID: taskID, tag: tag, file: staged.url, statusCode: nil, expectedBytes: staged.size))
+                self.handle(.finished(taskID: taskID, tag: tag, file: staged.url, statusCode: nil, expectedBytes: staged.size, mimeType: nil))
             } else {
                 self.handle(.failed(
                     taskID: taskID,
@@ -584,14 +584,14 @@ public final class DownloadManager {
         case let .progress(taskID, tag, written, expected):
             guard let (key, _) = accept(taskID: taskID, tag: tag) else { return }
             updateProgress(key, written: written, expected: expected)
-        case let .finished(taskID, tag, file, statusCode, expectedBytes):
+        case let .finished(taskID, tag, file, statusCode, expectedBytes, mimeType):
             guard let (key, isLocal) = accept(taskID: taskID, tag: tag) else {
                 if let file { try? FileManager.default.removeItem(at: file) }
                 return
             }
             running.removeValue(forKey: key)
             store.batch {
-                finish(key, file: file, statusCode: statusCode, responseBytes: expectedBytes, isLocal: isLocal)
+                finish(key, file: file, statusCode: statusCode, responseBytes: expectedBytes, mimeType: mimeType, isLocal: isLocal)
                 pump()
             }
         case let .failed(taskID, tag, failure, resumeData):
@@ -714,12 +714,26 @@ public final class DownloadManager {
             }
         }
         guard changed else { return true }
+        record.lastError = nil
         record.recomputeBytes()
         if record != before { store.upsert(record, persist: false) }
         return true
     }
 
-    private func finish(_ key: PartKey, file: URL?, statusCode: Int?, responseBytes: Int64?, isLocal: Bool) {
+    /// Rejects non-media responses (HTML captive portals, JSON/XML proxy
+    /// error pages) that arrive with a 2xx status code so they are never
+    /// saved as audio files.
+    private nonisolated static func isRejectedAudioMimeType(_ mimeType: String?) -> Bool {
+        guard let mime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !mime.isEmpty
+        else { return false }
+        return mime.hasPrefix("text/")
+            || mime == "application/json"
+            || mime == "application/xml"
+            || mime == "application/xhtml+xml"
+    }
+
+    private func finish(_ key: PartKey, file: URL?, statusCode: Int?, responseBytes: Int64?, mimeType: String?, isLocal: Bool) {
         let fm = FileManager.default
         guard var record = store.record(for: key.recordID) else {
             if let file { try? fm.removeItem(at: file) }
@@ -756,9 +770,26 @@ public final class DownloadManager {
             retry(key, reason: "Couldn't stage the downloaded file")
             return
         }
+        if !isLocal, Self.isRejectedAudioMimeType(mimeType) {
+            try? fm.removeItem(at: file)
+            store.removeResumeData(recordID: key.recordID, partIndex: key.partIndex)
+            retry(key, reason: "Server returned \(mimeType ?? "non-audio") instead of audio")
+            return
+        }
         let received = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
-        // A local copy is checked against its source, not the server's size.
-        let expected = isLocal ? responseBytes : (part.expectedBytes ?? responseBytes)
+        if received == 0 {
+            try? fm.removeItem(at: file)
+            store.removeResumeData(recordID: key.recordID, partIndex: key.partIndex)
+            retry(key, reason: "Received an empty file")
+            return
+        }
+        // Prefer the HTTP response's own Content-Length / Content-Range total
+        // over cached track metadata: Audiobookshelf's `metadata.size` can be
+        // stale after in-place file edits (re-tagging, embedded covers, remux)
+        // without a rescan, while the HTTP response reflects the actual file
+        // on disk. Fall back to `part.expectedBytes` when the response omitted
+        // a length (e.g. chunked or compressed transfer).
+        let expected = isLocal ? responseBytes : (responseBytes ?? part.expectedBytes)
         if let expected, received != expected {
             try? fm.removeItem(at: file)
             retry(key, reason: "Received \(received) of \(expected) bytes")
@@ -781,6 +812,7 @@ public final class DownloadManager {
         record.parts?[partPosition].totalBytes = received
         record.parts?[partPosition].downloadedBytes = received
         record.parts?[partPosition].attempts = 0
+        record.lastError = nil
         record.recomputeBytes()
         if record.parts?.allSatisfy(\.isComplete) ?? false {
             record.status = .completed

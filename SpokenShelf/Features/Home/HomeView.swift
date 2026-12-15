@@ -30,10 +30,12 @@ struct HomeView: View {
     }
 
     var body: some View {
+        @Bindable var model = model
         // Read here so the view depends on what the sections are built from.
         let sections = model.homeSections()
         let showsList = settings.homeShowsList || typeSize.isAccessibilitySize
         let margin = Spacing.margin(isRegular: sizeClass == .regular)
+        let useDownloadsPopover = DownloadsIndicator.usesPopover(isRegular: sizeClass == .regular)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Spacing.xl) {
                 if auth.sessionEnded {
@@ -62,7 +64,6 @@ struct HomeView: View {
         .toolbar {
             // While books are downloading, and until every one is in.
             ToolbarItem(placement: .topBarTrailing) {
-                @Bindable var model = model
                 DownloadsIndicator(isShowingList: $model.isShowingDownloads)
             }
             // Only where it would change something: with shelves on show,
@@ -85,6 +86,12 @@ struct HomeView: View {
             }
         }
         .refreshable { await model.syncNow(full: true) }
+        .sheet(isPresented: useDownloadsPopover ? .constant(false) : $model.isShowingDownloads) {
+            DownloadsSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .themed()
+        }
         .onAppear { PerfSignpost.endLaunch() }
         .themedScreen()
     }

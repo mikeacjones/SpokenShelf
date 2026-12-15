@@ -71,9 +71,17 @@ struct DownloadsInProgress: Equatable {
             return record.downloadedBytes > 0 ? "Waiting · \(amount)" : "Waiting"
         case .downloading:
             // Every file is with the system from the start, which runs a
-            // few at a time: a book with nothing in yet is waiting its turn.
-            if record.downloadedBytes == 0 { return "Waiting" }
-            return quietFor >= quietTime ? "Nothing coming in · \(amount)" : amount
+            // few at a time: a book with nothing in yet is waiting its turn,
+            // unless it is waiting out a retry backoff and has a reason to show.
+            if record.downloadedBytes == 0 {
+                if let reason = record.lastError, !reason.isEmpty { return "Trying again · \(reason)" }
+                return "Waiting"
+            }
+            if quietFor >= quietTime {
+                if let reason = record.lastError, !reason.isEmpty { return "Trying again · \(reason)" }
+                return "Nothing coming in · \(amount)"
+            }
+            return amount
         case .paused: return "Paused · \(amount)"
         case .failed: return record.lastError.map { "Failed: \($0)" } ?? "Failed"
         case .completed: return size ?? done
@@ -82,11 +90,13 @@ struct DownloadsInProgress: Equatable {
 }
 
 /// Home's sign that books are downloading: a ring filling as they come
-/// in. A tap opens the downloads list anchored directly to this toolbar
-/// button as a `.popover` (adapting to a `.sheet` in compact/short windows).
-/// Stays mounted while `isShowingList` is true (falling back to
-/// `arrow.down.circle` if transfers finish or are cancelled while open)
-/// so the popover anchor never unmounts mid-session.
+/// in. On regular widths a tap opens the downloads list anchored directly
+/// to this toolbar button as a `.popover`; compact widths present a plain
+/// `.sheet` from `HomeView` so iOS doesn't run the Liquid Glass toolbar-
+/// popover compact morph (which hides Home's toolbar and leaves stray morph
+/// artifacts on iPhone). Stays mounted while `isShowingList` is true
+/// (falling back to `arrow.down.circle` if transfers finish or are
+/// cancelled while open) so the popover anchor never unmounts mid-session.
 struct DownloadsIndicator: View {
     @Environment(DownloadStore.self) private var downloads
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -101,10 +111,15 @@ struct DownloadsIndicator: View {
         inProgress.isEmpty && isShowingList
     }
 
+    /// Toolbar-anchored popovers are used only on regular widths; compact
+    /// widths use a standard sheet presented by `HomeView`.
+    static func usesPopover(isRegular: Bool) -> Bool { isRegular }
+
     var body: some View {
         let inProgress = DownloadsInProgress(Array(downloads.records.values))
+        let usePopover = Self.usesPopover(isRegular: sizeClass == .regular)
         if Self.isVisible(inProgress: inProgress, isShowingList: isShowingList) {
-            Button { isShowingList = true } label: {
+            let button = Button { isShowingList = true } label: {
                 if Self.showsFallbackGlyph(inProgress: inProgress, isShowingList: isShowingList) {
                     Image(systemName: "arrow.down.circle")
                         .frame(width: 24, height: 24)
@@ -125,16 +140,21 @@ struct DownloadsIndicator: View {
             .accessibilityLabel("Downloads")
             .accessibilityValue(inProgress.isEmpty ? "" : inProgress.spoken)
             .accessibilityIdentifier("home.downloads")
-            .popover(isPresented: $isShowingList) {
-                DownloadsSheet()
-                    .popoverFrame(DownloadsSheet.popoverSize(
-                        isRegular: sizeClass == .regular,
-                        isAccessibilitySize: typeSize.isAccessibilitySize
-                    ))
-                    .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                    .themed()
+
+            if usePopover {
+                button.popover(isPresented: $isShowingList) {
+                    DownloadsSheet()
+                        .popoverFrame(DownloadsSheet.popoverSize(
+                            isRegular: true,
+                            isAccessibilitySize: typeSize.isAccessibilitySize
+                        ))
+                        .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                        .themed()
+                }
+            } else {
+                button
             }
         }
     }

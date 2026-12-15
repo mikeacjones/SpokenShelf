@@ -56,7 +56,8 @@ public enum DownloadTransportEvent: Sendable {
     /// receiver now owns (moves or deletes). `file` is nil when staging
     /// failed. `expectedBytes` is the full file size from the response
     /// (Content-Range total, or Content-Length of a 200), when known.
-    case finished(taskID: Int, tag: String, file: URL?, statusCode: Int?, expectedBytes: Int64?)
+    /// `mimeType` is the HTTP response's media type, when present.
+    case finished(taskID: Int, tag: String, file: URL?, statusCode: Int?, expectedBytes: Int64?, mimeType: String? = nil)
     /// The transfer ended without a response body. Cancellations the
     /// receiver asked for are not reported.
     case failed(taskID: Int, tag: String, failure: DownloadTransportFailure, resumeData: Data?)
@@ -175,6 +176,14 @@ public final class URLSessionDownloadTransport: NSObject, DownloadTransport {
     /// The full size of the file the response is for.
     public nonisolated static func expectedFileSize(from response: HTTPURLResponse?) -> Int64? {
         guard let response else { return nil }
+        // If a proxy compressed the response on the wire, Content-Length is
+        // the compressed size rather than the decompressed file URLSession
+        // writes to disk.
+        if let encoding = response.value(forHTTPHeaderField: "Content-Encoding")?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !encoding.isEmpty, encoding != "identity" {
+            return nil
+        }
         if response.statusCode == 206,
            let range = response.value(forHTTPHeaderField: "Content-Range"),
            let slash = range.lastIndex(of: "/"),
@@ -209,7 +218,8 @@ extension URLSessionDownloadTransport: URLSessionDownloadDelegate {
                 tag: tag,
                 file: file,
                 statusCode: response?.statusCode,
-                expectedBytes: Self.expectedFileSize(from: response)
+                expectedBytes: Self.expectedFileSize(from: response),
+                mimeType: response?.mimeType
             ),
             forget: downloadTask.taskIdentifier
         )

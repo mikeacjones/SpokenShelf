@@ -49,6 +49,8 @@ final class DownloadsInProgressTests: XCTestCase {
         XCTAssertEqual(DownloadsInProgress.detail(record("a", .failed)), "Failed")
         // Waiting to try again says why; a transfer bringing nothing in says so.
         XCTAssertEqual(DownloadsInProgress.detail(record("a", .queued, error: "Server returned HTTP 503; retrying")), "Trying again · Server returned HTTP 503; retrying")
+        XCTAssertEqual(DownloadsInProgress.detail(record("a", .downloading, done: 0, of: 100_000_000, error: "Server returned HTTP 503; retrying")), "Trying again · Server returned HTTP 503; retrying")
+        XCTAssertEqual(DownloadsInProgress.detail(record("a", .downloading, done: 40_000_000, of: 100_000_000, error: "Received 40 of 100 bytes; retrying"), quietFor: 30), "Trying again · Received 40 of 100 bytes; retrying")
         XCTAssertTrue(DownloadsInProgress.detail(record("a", .downloading, done: 40_000_000, of: 100_000_000), quietFor: 30).hasPrefix("Nothing coming in"))
         XCTAssertFalse(DownloadsInProgress.detail(record("a", .downloading, done: 40_000_000, of: 100_000_000), quietFor: 5).hasPrefix("Nothing"))
     }

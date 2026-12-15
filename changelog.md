@@ -6,6 +6,13 @@ title: SpokenShelf Changelog
 
 All notable user-facing changes to SpokenShelf.
 
+## 1.3.1 — 15 December 2026
+
+- **Downloads reliability:** Verify finished downloads against the HTTP response's `Content-Length` / `Content-Range` total before falling back to cached server track metadata, so books whose audio files changed size on the server since the last scan complete cleanly instead of looping on a size mismatch.
+- **Download safety & status:** Reject empty or non-audio 2xx responses (such as captive-portal HTML or proxy JSON pages), ignore `Content-Length` on compressed transfers, and surface retry reasons clearly in the Downloads list while a transfer is waiting or retrying.
+- **iPhone Downloads sheet:** Present the Downloads list as a standard full-width sheet on compact widths instead of a toolbar-anchored popover, keeping Home's toolbar visible and avoiding Liquid Glass morph artifacts while keeping anchored popovers on iPad and wide canvases.
+- **Automated download tests:** Added loopback HTTP integration tests covering the real background `URLSession` transport (stale metadata sizes, HTTP 206 pause/resume with token refresh, captive-portal rejection, truncation recovery, and multi-part byte-for-byte verification).
+
 ## 1.3.0 — 15 December 2026
 
 - **iPad support:** SpokenShelf now runs natively on iPad in portrait and landscape, with wide layouts across Home, Library (including Series, Authors, and Lists), Book and Series pages, and the audio player.

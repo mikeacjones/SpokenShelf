@@ -344,6 +344,11 @@ final class WideCanvasModalsTests: XCTestCase {
             waitUntil { self.settledPresentedController(in: downloadsHosting) != nil },
             "Downloads popover presents from HomeView"
         )
+        XCTAssertEqual(
+            settledPresentedController(in: downloadsHosting)?.modalPresentationStyle,
+            .popover,
+            "regular width presents Downloads as an anchored popover"
+        )
         model.dismissModals()
         XCTAssertFalse(model.isShowingDownloads)
         XCTAssertTrue(waitUntil { self.presentedController(in: downloadsHosting) == nil }, "dismissModals clears HomeView Downloads popover")
@@ -363,6 +368,30 @@ final class WideCanvasModalsTests: XCTestCase {
         model.dismissModals()
         XCTAssertNil(model.libraryLabelPicker)
         XCTAssertTrue(waitUntil { self.presentedController(in: libraryHosting) == nil }, "dismissModals clears LibraryView LabelPicker popover")
+    }
+
+    func test_compactHomeViewPresentsDownloadsAsPlainSheetAndClearsOnDismissModals() throws {
+        XCTAssertFalse(DownloadsIndicator.usesPopover(isRegular: false))
+        XCTAssertTrue(DownloadsIndicator.usesPopover(isRegular: true))
+        let hosting = mount(
+            NavigationStack { HomeView() },
+            size: CGSize(width: 393, height: 852),
+            horizontal: .compact
+        )
+        settle(hosting)
+        model.isShowingDownloads = true
+        XCTAssertTrue(
+            waitUntil { self.settledPresentedController(in: hosting) != nil },
+            "Downloads sheet presents from HomeView on compact width"
+        )
+        XCTAssertNotEqual(
+            settledPresentedController(in: hosting)?.modalPresentationStyle,
+            .popover,
+            "compact width presents Downloads as a regular sheet, not a toolbar-adapted popover"
+        )
+        model.dismissModals()
+        XCTAssertFalse(model.isShowingDownloads)
+        XCTAssertTrue(waitUntil { self.presentedController(in: hosting) == nil }, "dismissModals clears compact HomeView Downloads sheet")
     }
 
     private func presentedController(in controller: UIViewController) -> UIViewController? {

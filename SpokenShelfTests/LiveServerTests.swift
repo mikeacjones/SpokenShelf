@@ -374,6 +374,79 @@ final class LiveServerTests: XCTestCase {
         auth.signOut()
     }
 
+    /// Reproduces stale `metadata.size` against a real Audiobookshelf server:
+    /// the cached size passed to `DownloadManager` is off by 138,539 bytes
+    /// compared to the actual file served on disk, and the download must
+    /// still complete cleanly and play offline.
+    func test_downloadWithStaleMetadataSizeCompletesAndPlaysOffline() async throws {
+        let auth = try await signedInAuth()
+        let service = LibraryService(client: auth.client)
+        let candidates = try await allBooks(service).filter { ($0.size ?? $0.media.size ?? 0) > 0 }
+        guard let book = candidates.min(by: { ($0.size ?? $0.media.size ?? 0) < ($1.size ?? $1.media.size ?? 0) }),
+              (book.size ?? book.media.size ?? .max) < 600 * 1024 * 1024
+        else { throw XCTSkip("No book under 600 MB to download") }
+
+        let expanded = try await service.expandedItem(id: book.id)
+        let tracks = try XCTUnwrap(expanded.media.tracks).sorted { $0.index < $1.index }
+        guard !tracks.isEmpty else { throw XCTSkip("Book has no tracks") }
+
+        var offset = 0.0
+        let parts: [DownloadManager.PartRequest] = try tracks.enumerated().map { position, track in
+            let url = try XCTUnwrap(service.contentURL(for: track))
+            let fileName = tracks.count == 1
+                ? DownloadManager.makeFileName(for: book, ext: track.fileExtension)
+                : DownloadManager.makeFileName(for: book, ext: track.fileExtension, part: position + 1)
+            let start = track.startOffset ?? offset
+            offset = start + track.duration
+            let actualSize = track.metadata?.size ?? 0
+            // Simulate stale database metadata larger than the actual file on disk.
+            let staleSize: Int64? = actualSize > 0 ? actualSize + 138_539 : nil
+            return DownloadManager.PartRequest(
+                index: track.index,
+                url: url,
+                fileName: fileName,
+                startOffset: start,
+                duration: track.duration,
+                expectedBytes: staleSize
+            )
+        }
+
+        let store = DownloadStore(directory: tempDir.appendingPathComponent("downloads-stale"))
+        let manager = DownloadManager(store: store, identifier: "tv.cruzjones.spokenshelf.tests.stale.\(UUID().uuidString)")
+        manager.start(item: book, parts: parts, token: auth.token, allowsCellular: true, chapters: expanded.media.chapters)
+
+        try await wait("the stale-metadata download to finish", timeout: 300) {
+            let status = store.record(for: book.id)?.status
+            return status == .completed || status == .failed
+        }
+        let record = try XCTUnwrap(store.record(for: book.id))
+        XCTAssertEqual(record.status, .completed, record.lastError ?? "")
+        let expectedTotal = tracks.compactMap { $0.metadata?.size }.reduce(Int64(0), +)
+        if expectedTotal > 0 {
+            XCTAssertEqual(record.totalBytes, expectedTotal)
+            XCTAssertEqual(record.downloadedBytes, expectedTotal)
+        }
+        let localTracks = try XCTUnwrap(store.localTracks(for: book.id))
+        XCTAssertEqual(localTracks.count, tracks.count)
+
+        let engine = PlayerEngine(
+            service: { LibraryService(client: APIClient.default(config: ServerConfig(url: "https://invalid.invalid", username: ""), token: nil)) },
+            tokenProvider: { nil },
+            deviceID: "spokenshelf-live-tests",
+            deviceModel: "iPhone"
+        )
+        engine.downloadStore = store
+        engine.progressStore = PlaybackProgressStore(directory: tempDir.appendingPathComponent("offline-progress-stale"))
+        await engine.load(item: book)
+        XCTAssertEqual(engine.state, .ready, engine.lastError ?? "")
+        engine.play()
+        try await wait("offline playback to advance", timeout: 30) { engine.currentTime > 2 }
+        engine.teardown()
+
+        manager.remove(id: book.id)
+        auth.signOut()
+    }
+
     // MARK: - Adversarial
 
     /// The watch signs in with the same account as the phone and keeps

@@ -65,7 +65,8 @@ public final class LibraryCache {
     @ObservationIgnored public private(set) var lastSyncedUser: MeResponse?
     @ObservationIgnored public let localProgress: PlaybackProgressStore
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var activeSync: (id: UUID, full: Bool, startedAfter: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var syncSequence = 0
     /// Told of tags and genres this cache saw go: the library's tags or
     /// genres when a refresh began that are not among them once it has
     /// succeeded, in the same library. Called at most once a refresh, and
@@ -177,13 +178,24 @@ public final class LibraryCache {
     /// and then runs: the sync under way may have read those books
     /// before they changed, or not be reading them at all.
     public func refresh(service: LibraryService, full: Bool = false, changed: Set<String> = []) async {
-        if let syncTask {
-            await syncTask.value
+        syncSequence += 1
+        let requestedAt = syncSequence
+        while let active = activeSync {
+            await active.task.value
             guard full || !changed.isEmpty else { return }
-            return await refresh(service: service, full: full, changed: changed)
+            if active.full, active.startedAfter >= requestedAt { return }
+            if Task.isCancelled { return }
         }
+        let id = UUID()
+        let startedAfter = syncSequence
         let task = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.activeSync?.id == id {
+                    self.activeSync = nil
+                }
+                self.syncStatus = .idle
+            }
             self.syncStatus = self.hasLoadedOnce ? .syncing : .initialLoad(0)
             self.lastSyncedUser = nil
             let before = (libraryID: self.selectedLibraryID, tags: self.tags, genres: self.genres)
@@ -214,11 +226,9 @@ public final class LibraryCache {
                 self.lastSyncError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 DiagnosticsLog.shared.record("Library sync failed: \(self.lastSyncError ?? "")")
             }
-            self.syncStatus = .idle
         }
-        syncTask = task
+        activeSync = (id, full, startedAfter, task)
         await task.value
-        syncTask = nil
     }
 
     /// Marks the app offline without a sync attempt (e.g. a request
@@ -294,7 +304,7 @@ public final class LibraryCache {
     /// A book in another library has its stored row changed, which that
     /// library shows when it is chosen.
     public func setTags(_ tags: [String], ofBook id: String) async {
-        if let syncTask { await syncTask.value }
+        while let active = activeSync { await active.task.value }
         guard var book = booksByID[id] ?? (try? database.book(id: id)) else { return }
         let before = (libraryID: selectedLibraryID, tags: self.tags, genres: genres)
         book.media.tags = tags

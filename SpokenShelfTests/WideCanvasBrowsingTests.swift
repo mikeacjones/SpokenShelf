@@ -28,6 +28,50 @@ final class WideCanvasBrowsingTests: XCTestCase {
         XCTAssertEqual(CoverSize.shelf(in: 2000), 196)
     }
 
+    /// A long title or multi-line author on a Home shelf must not shrink its
+    /// square cover artwork, and titles cap at two lines before truncating.
+    func test_bookGridCellKeepsFullSquareCoverAndCapsTitleAtTwoLines() {
+        XCTAssertEqual(BookGridCell.titleLineLimit, 2)
+        let model = AppModel(isDemo: true)
+        defer { model.prepareToBeReplaced() }
+
+        let shortBook = book("short", title: "Rama", author: "Arthur C. Clarke")
+        let twoLineBook = book(
+            "two",
+            title: "Large Language Models: The Hard Parts",
+            author: "Thársis T. P. Souza, Jonathan K. Regenstein Jr., Simon Guest"
+        )
+        let veryLongBook = book(
+            "long",
+            title: "Large Language Models: The Hard Parts — Open Source AI Solutions for Common Production Pitfalls and Beyond",
+            author: "Thársis T. P. Souza, Jonathan K. Regenstein Jr., Simon Guest"
+        )
+
+        let cellWidth: CGFloat = CoverSize.shelf(in: 393) // 153pt
+        let shortHost = UIHostingController(rootView: withEnvironment(BookGridCell(item: shortBook), model: model))
+        let twoLineHost = UIHostingController(rootView: withEnvironment(BookGridCell(item: twoLineBook), model: model))
+        let veryLongHost = UIHostingController(rootView: withEnvironment(BookGridCell(item: veryLongBook), model: model))
+
+        let shortSize = shortHost.sizeThatFits(in: CGSize(width: cellWidth, height: .greatestFiniteMagnitude))
+        let twoLineSize = twoLineHost.sizeThatFits(in: CGSize(width: cellWidth, height: .greatestFiniteMagnitude))
+        let veryLongSize = veryLongHost.sizeThatFits(in: CGSize(width: cellWidth, height: .greatestFiniteMagnitude))
+
+        // Titles wrap up to 2 lines and truncate after that.
+        XCTAssertGreaterThan(twoLineSize.height, shortSize.height + 10, "a multi-line title/author adds vertical height")
+        XCTAssertEqual(veryLongSize.height, twoLineSize.height, accuracy: 1, "titles beyond 2 lines truncate instead of growing a 3rd line")
+
+        // Under a LazyHStack height proposal sized for the shorter neighbor,
+        // the longer cell must NOT compress its cover to squeeze into shortSize.height.
+        let constrainedLongSize = twoLineHost.sizeThatFits(in: CGSize(width: cellWidth, height: shortSize.height))
+        XCTAssertEqual(
+            constrainedLongSize.height,
+            twoLineSize.height,
+            accuracy: 1,
+            "BookGridCell keeps its full square cover height even when proposed a shorter neighbor's height"
+        )
+        XCTAssertEqual(constrainedLongSize.width, cellWidth, accuracy: 1)
+    }
+
     // MARK: Library grid
 
     func test_regularGridUses160MinimumForThreeToSevenColumnsAcrossDuoAndIPadWidths() {
@@ -535,9 +579,9 @@ final class WideCanvasBrowsingTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func book(_ id: String) -> ShelfCore.LibraryItem {
+    private func book(_ id: String, title: String? = nil, author: String = "A") -> ShelfCore.LibraryItem {
         let media: [String: Any] = ["id": "m\(id)", "duration": 10, "coverPath": "/metadata/items/cover.jpg",
-                                    "metadata": ["title": "Book \(id)", "authorName": "A"]]
+                                    "metadata": ["title": title ?? "Book \(id)", "authorName": author]]
         let json: [String: Any] = ["id": id, "libraryId": "lib", "mediaType": "book", "addedAt": 0, "media": media]
         return try! JSONDecoder().decode(ShelfCore.LibraryItem.self, from: JSONSerialization.data(withJSONObject: json))
     }

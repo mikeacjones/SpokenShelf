@@ -6,6 +6,8 @@ import ShelfPhoneCore
 /// downloaded mark. Draws from the cache only; the cover is the one async
 /// piece.
 struct BookGridCell: View {
+    static let titleLineLimit = 2
+
     let item: LibraryItem
 
     @Environment(AppModel.self) private var model
@@ -42,12 +44,16 @@ struct BookGridCell: View {
                             .padding(.trailing, CGFloat((unavailable ? 1 : 0) + (downloads.record(for: item.id) != nil ? 1 : 0) + (watch != .notOnWatch ? 1 : 0)) * 22)
                     }
                 }
+                // Keep the square cover at the cell's full width so taller
+                // multi-line titles or authors in a horizontal LazyHStack
+                // cannot compress the artwork.
+                .fixedSize(horizontal: false, vertical: true)
                 // Cover-scoped lift so the title and author baseline beneath never warp.
                 .contentShape(.hoverEffect, .rect(cornerRadius: Radius.cover))
                 .hoverEffect(.lift)
             Text(item.title)
                 .font(.subheadline.weight(.semibold))
-                .lineLimit(3)
+                .lineLimit(Self.titleLineLimit)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
             if unavailable {

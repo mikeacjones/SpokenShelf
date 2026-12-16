@@ -6,6 +6,11 @@ title: SpokenShelf Changelog
 
 All notable user-facing changes to SpokenShelf.
 
+## 1.3.2 — 16 December 2026
+
+- **Pull-to-refresh stability:** Fixed a crash when pulling to refresh Home while a library sync is already in progress (especially noticeable on slow or high-latency connections) by clearing the active sync handle inside the task before completion and coalescing queued full refreshes cleanly.
+- **Home shelf cover artwork:** Kept book covers at a consistent full square size on Home shelves beside books with long titles, and capped shelf titles at two lines.
+
 ## 1.3.1 — 15 December 2026
 
 - **Downloads reliability:** Verify finished downloads against the HTTP response's `Content-Length` / `Content-Range` total before falling back to cached server track metadata, so books whose audio files changed size on the server since the last scan complete cleanly instead of looping on a size mismatch.

@@ -16,7 +16,7 @@ public final class AuthStore {
     private let keychain: Keychain
     private let clientFactory: @Sendable (ServerConfig, String?) -> APIClient
     public private(set) var serverStore: ServerConfigStore
-    @ObservationIgnored private var refreshTask: Task<String?, Never>?
+    @ObservationIgnored private var activeRefresh: (id: UUID, task: Task<String?, Never>)?
     /// Bumped whenever the stored session is discarded or replaced. A token
     /// response that started under an older epoch is dropped, so a refresh
     /// that lands after sign-out can't quietly sign the user back in.
@@ -420,15 +420,19 @@ public final class AuthStore {
     /// every use and a second parallel refresh would present a stale one.
     public func recoverToken(rejected: String?) async -> String? {
         if let current = token, current != rejected { return current }
-        if let refreshTask { return await refreshTask.value }
+        if let activeRefresh { return await activeRefresh.task.value }
         let borrowed = tokenLender != nil
+        let id = UUID()
         let task = Task { @MainActor [weak self] in
-            borrowed ? await self?.borrow(rejected: rejected) : await self?.refreshOrReauthenticate()
+            defer {
+                if self?.activeRefresh?.id == id {
+                    self?.activeRefresh = nil
+                }
+            }
+            return borrowed ? await self?.borrow(rejected: rejected) : await self?.refreshOrReauthenticate()
         }
-        refreshTask = task
-        let result = await task.value
-        refreshTask = nil
-        return result
+        activeRefresh = (id, task)
+        return await task.value
     }
 
     private enum RefreshOutcome {

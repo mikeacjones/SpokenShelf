@@ -637,6 +637,187 @@ final class LibrarySyncTests: XCTestCase {
         XCTAssertFalse(cache.isOffline, "signing in again has its own notice")
     }
 
+    /// Pulling to refresh (`full: true`) while an earlier sync is still in
+    /// flight (e.g. a slow foreground sync) waits for the first sync and then
+    /// runs a full sync without recursing into the completed task (ss-xol).
+    func test_fullRefreshDuringInFlightQuickSyncCompletesWithoutRecursing() async {
+        server.books = [.init(id: "b1", title: "Original", updatedAt: 1, addedAt: 1)]
+        let cache = LibraryCache(database: database, localProgress: PlaybackProgressStore(directory: tempDir()))
+        await cache.refresh(service: service)
+        XCTAssertEqual(cache.book(id: "b1")?.title, "Original")
+
+        server.books[0].title = "Renamed"
+        server.books[0].updatedAt = 2
+
+        let entered = DispatchSemaphore(value: 0)
+        var pullTask: Task<Void, Never>?
+        var triggered = false
+        let svc = service
+        server.beforeItems = {
+            var shouldWait = false
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    guard !triggered else { return }
+                    triggered = true
+                    shouldWait = true
+                    pullTask = Task { @MainActor in
+                        entered.signal()
+                        await cache.refresh(service: svc, full: true)
+                    }
+                }
+            }
+            if shouldWait {
+                _ = entered.wait(timeout: .now() + 2)
+                // Give pullTask a turn on MainActor to suspend on the in-flight sync.
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+
+        await cache.refresh(service: svc, full: false)
+        await pullTask?.value
+        server.beforeItems = nil
+
+        XCTAssertEqual(cache.syncStatus, .idle)
+        XCTAssertEqual(cache.book(id: "b1")?.title, "Renamed")
+    }
+
+    /// A targeted live-update refresh (`changed: [...]`) arriving during an
+    /// in-flight sync waits and then fetches the changed book cleanly.
+    func test_changedBookRefreshDuringInFlightSyncCompletesCleanly() async {
+        server.books = [.init(id: "b1", title: "Original", updatedAt: 1, addedAt: 1)]
+        let cache = LibraryCache(database: database, localProgress: PlaybackProgressStore(directory: tempDir()))
+        await cache.refresh(service: service)
+
+        server.books[0].title = "Updated"
+        server.books[0].updatedAt = 2
+
+        let entered = DispatchSemaphore(value: 0)
+        var liveTask: Task<Void, Never>?
+        var triggered = false
+        let svc = service
+        server.beforeItems = {
+            var shouldWait = false
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    guard !triggered else { return }
+                    triggered = true
+                    shouldWait = true
+                    liveTask = Task { @MainActor in
+                        entered.signal()
+                        await cache.refresh(service: svc, full: false, changed: ["b1"])
+                    }
+                }
+            }
+            if shouldWait {
+                _ = entered.wait(timeout: .now() + 2)
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+
+        await cache.refresh(service: svc, full: false)
+        await liveTask?.value
+        server.beforeItems = nil
+
+        XCTAssertEqual(cache.syncStatus, .idle)
+        XCTAssertEqual(cache.book(id: "b1")?.title, "Updated")
+    }
+
+    /// Multiple concurrent pull-to-refresh calls waiting on the same in-flight
+    /// sync share one follow-up full sync instead of running back-to-back full
+    /// passes.
+    func test_multipleConcurrentFullRefreshesWaitingOnQuickSyncCoalesceIntoOneFullSync() async {
+        server.books = [.init(id: "b1", title: "Original", updatedAt: 1, addedAt: 1)]
+        let cache = LibraryCache(database: database, localProgress: PlaybackProgressStore(directory: tempDir()))
+        await cache.refresh(service: service)
+
+        server.books[0].title = "Renamed"
+        server.books[0].updatedAt = 2
+        let librariesBefore = server.paths.filter { $0 == "/api/libraries" }.count
+
+        let entered = DispatchSemaphore(value: 0)
+        var pull1: Task<Void, Never>?
+        var pull2: Task<Void, Never>?
+        var triggered = false
+        let svc = service
+        server.beforeItems = {
+            var shouldWait = false
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    guard !triggered else { return }
+                    triggered = true
+                    shouldWait = true
+                    pull1 = Task { @MainActor in
+                        entered.signal()
+                        await cache.refresh(service: svc, full: true)
+                    }
+                    pull2 = Task { @MainActor in
+                        entered.signal()
+                        await cache.refresh(service: svc, full: true)
+                    }
+                }
+            }
+            if shouldWait {
+                _ = entered.wait(timeout: .now() + 2)
+                _ = entered.wait(timeout: .now() + 2)
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+
+        await cache.refresh(service: svc, full: false)
+        await pull1?.value
+        await pull2?.value
+        server.beforeItems = nil
+
+        let librariesAfter = server.paths.filter { $0 == "/api/libraries" }.count
+        XCTAssertEqual(cache.syncStatus, .idle)
+        XCTAssertEqual(cache.book(id: "b1")?.title, "Renamed")
+        XCTAssertEqual(librariesAfter - librariesBefore, 2, "one quick sync plus one shared full sync")
+    }
+
+    /// A waiting full refresh cancelled before the in-flight sync finishes does
+    /// not start an unnecessary follow-up sync.
+    func test_cancelledWaitingFullRefreshDoesNotStartFollowUpSync() async {
+        server.books = [.init(id: "b1", title: "Original", updatedAt: 1, addedAt: 1)]
+        let cache = LibraryCache(database: database, localProgress: PlaybackProgressStore(directory: tempDir()))
+        await cache.refresh(service: service)
+
+        server.books[0].title = "Renamed"
+        server.books[0].updatedAt = 2
+        let librariesBefore = server.paths.filter { $0 == "/api/libraries" }.count
+
+        let entered = DispatchSemaphore(value: 0)
+        var pullTask: Task<Void, Never>?
+        var triggered = false
+        let svc = service
+        server.beforeItems = {
+            var shouldWait = false
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    guard !triggered else { return }
+                    triggered = true
+                    shouldWait = true
+                    pullTask = Task { @MainActor in
+                        entered.signal()
+                        await cache.refresh(service: svc, full: true)
+                    }
+                }
+            }
+            if shouldWait {
+                _ = entered.wait(timeout: .now() + 2)
+                Thread.sleep(forTimeInterval: 0.05)
+                DispatchQueue.main.sync { pullTask?.cancel() }
+            }
+        }
+
+        await cache.refresh(service: svc, full: false)
+        await pullTask?.value
+        server.beforeItems = nil
+
+        let librariesAfter = server.paths.filter { $0 == "/api/libraries" }.count
+        XCTAssertEqual(cache.syncStatus, .idle)
+        XCTAssertEqual(librariesAfter - librariesBefore, 1, "cancelled waiter should not trigger a second sync")
+    }
+
     func test_cacheReadsEverythingBackWithoutTheNetwork() async throws {
         server.books = [.init(id: "b1", title: "The Hobbit", series: "Middle #1", updatedAt: 1)]
         _ = try await sync()

@@ -98,6 +98,19 @@ public final class LibraryCache {
 
     // MARK: Loading
 
+    /// Libraries shown in the Library switcher: excludes podcasts and any
+    /// synced book library that holds zero playable audiobooks (such as
+    /// ebook-only libraries, which Audiobookshelf also labels `mediaType == "book"`).
+    /// Unsynced libraries stay visible until their first sync finishes, and
+    /// if no library has audiobooks yet all non-podcast libraries remain so
+    /// an empty server still shows a valid library.
+    nonisolated package static func visibleLibraries(from all: [Library], populatedIDs: Set<String>,
+                                                     syncStates: [String: LibrarySyncState]) -> [Library] {
+        let bookLibraries = all.filter { !$0.isPodcast }
+        let visible = bookLibraries.filter { populatedIDs.contains($0.id) || syncStates[$0.id]?.isComplete != true }
+        return visible.isEmpty ? bookLibraries : visible
+    }
+
     /// Reloads everything from the database. Synchronous: it is one read
     /// of a few thousand rows.
     public func reload() {
@@ -105,7 +118,9 @@ public final class LibraryCache {
         defer { PerfSignpost.end("Library cache open", signpost) }
         do {
             let allLibraries = try database.libraries()
-            libraries = allLibraries.filter { !$0.isPodcast }
+            let populated = try database.bookLibraryIDs()
+            let syncStates = Dictionary(uniqueKeysWithValues: try database.syncStates().map { ($0.libraryId, $0) })
+            libraries = Self.visibleLibraries(from: allLibraries, populatedIDs: populated, syncStates: syncStates)
             if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
                 selectedLibraryID = libraries.first?.id
             }

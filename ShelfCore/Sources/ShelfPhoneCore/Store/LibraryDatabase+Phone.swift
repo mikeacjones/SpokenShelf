@@ -39,7 +39,15 @@ extension LibraryDatabase {
         var snap = LibrarySnapshot()
         snap.libraries = try knownLibraries ?? libraries()
         snap.syncStates = Dictionary(uniqueKeysWithValues: try syncStates().map { ($0.libraryId, $0) })
-        let resolvedID = knownLibraries != nil ? libraryID : (libraryID ?? snap.libraries.first(where: { !$0.isPodcast })?.id)
+        let resolvedID: String?
+        if knownLibraries != nil {
+            resolvedID = libraryID
+        } else if let libraryID {
+            resolvedID = libraryID
+        } else {
+            let populated = try bookLibraryIDs()
+            resolvedID = LibraryCache.visibleLibraries(from: snap.libraries, populatedIDs: populated, syncStates: snap.syncStates).first?.id
+        }
         guard let resolvedID else { return snap }
         snap.books = try books(libraryID: resolvedID)
         snap.series = try series(libraryID: resolvedID)
@@ -68,14 +76,18 @@ extension LibraryDatabase {
     isMissing, isInvalid
     """
 
+    private static let libraryBookPredicate = """
+    ((COALESCE(duration, 0) > 0 AND COALESCE(numAudioFiles, 1) > 0 AND COALESCE(numTracks, 1) > 0)
+     OR isMissing = 1 OR isInvalid = 1)
+    """
+
+    func bookLibraryIDs() throws -> Set<String> {
+        Set(try reader.query("SELECT DISTINCT libraryId FROM books WHERE \(Self.libraryBookPredicate)") { $0.text(0) })
+    }
+
     func books(libraryID: String) throws -> [LibraryItem] {
         try reader.query(
-            """
-            SELECT \(Self.bookColumns) FROM books
-            WHERE libraryId = ?
-              AND ((COALESCE(duration, 0) > 0 AND COALESCE(numAudioFiles, 1) > 0 AND COALESCE(numTracks, 1) > 0)
-                   OR isMissing = 1 OR isInvalid = 1)
-            """,
+            "SELECT \(Self.bookColumns) FROM books WHERE libraryId = ? AND \(Self.libraryBookPredicate)",
             [.text(libraryID)],
             Self.book(from:)
         )

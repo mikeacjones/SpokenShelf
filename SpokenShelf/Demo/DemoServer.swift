@@ -636,12 +636,12 @@ enum DemoServer {
         let author = r.query["author"] ?? ""
         guard !title.isEmpty else { return .json([Any]()) }
         return .json([
+            ["title": title, "author": author, "narrator": "Ben Voice", "publishedYear": "2009", "duration": 184, "matchConfidence": 0.62, "series": NSNull()],
             [
                 "title": "\(title): The Complete Edition", "author": author, "narrator": "Ada Reader", "publishedYear": 2021,
                 "publisher": "Demo Audio", "description": "<p>A matched description.</p>", "asin": "B0DEMO0001", "duration": 478,
-                "genres": ["Classics"], "series": [["series": "Collected Works", "sequence": "1"], ["series": "Collected Works: Novels", "sequence": "1"]],
+                "matchConfidence": 0.96, "genres": ["Classics"], "series": [["series": "Collected Works", "sequence": "1"], ["series": "Collected Works: Novels", "sequence": "1"]],
             ],
-            ["title": title, "author": author, "narrator": "Ben Voice", "publishedYear": "2009", "duration": 184, "series": NSNull()],
         ])
     }
 

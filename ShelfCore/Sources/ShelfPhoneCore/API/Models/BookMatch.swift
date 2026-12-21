@@ -59,6 +59,28 @@ public struct BookMatch: Decodable, Hashable, Identifiable, Sendable {
     public var series: [Series]
     /// Minutes, where the provider says.
     public var durationMinutes: Double?
+    /// Match confidence from Audiobookshelf (0...1), populated for Audible
+    /// providers when the search includes the library item ID.
+    public var matchConfidence: Double?
+
+    /// Rounded match confidence as a whole percentage (0...100), or `nil`
+    /// when the server did not supply one.
+    public var confidencePercent: Int? {
+        matchConfidence.map { Int((min(max($0, 0), 1) * 100).rounded()) }
+    }
+
+    /// Ranks results highest-confidence first while preserving server order
+    /// on ties and keeping unscored results after scored ones.
+    public static func rankedByConfidence(_ matches: [BookMatch]) -> [BookMatch] {
+        matches.enumerated().sorted { lhs, rhs in
+            switch (lhs.element.matchConfidence, rhs.element.matchConfidence) {
+            case let (l?, r?) where l != r: return l > r
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
 
     /// Results carry no id of their own; within one search this tells
     /// them apart.
@@ -66,7 +88,8 @@ public struct BookMatch: Decodable, Hashable, Identifiable, Sendable {
 
     public init(title: String? = nil, subtitle: String? = nil, author: String? = nil, narrator: String? = nil, publisher: String? = nil,
                 publishedYear: String? = nil, description: String? = nil, cover: String? = nil, asin: String? = nil, isbn: String? = nil,
-                language: String? = nil, genres: [String] = [], tags: [String] = [], series: [Series] = [], durationMinutes: Double? = nil) {
+                language: String? = nil, genres: [String] = [], tags: [String] = [], series: [Series] = [], durationMinutes: Double? = nil,
+                matchConfidence: Double? = nil) {
         self.title = title
         self.subtitle = subtitle
         self.author = author
@@ -82,10 +105,15 @@ public struct BookMatch: Decodable, Hashable, Identifiable, Sendable {
         self.tags = tags
         self.series = series
         self.durationMinutes = durationMinutes
+        if let matchConfidence, matchConfidence.isFinite, matchConfidence >= 0 {
+            self.matchConfidence = min(matchConfidence, 1)
+        } else {
+            self.matchConfidence = nil
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case title, subtitle, author, narrator, publisher, publishedYear, description, cover, asin, isbn, language, genres, tags, series, duration
+        case title, subtitle, author, narrator, publisher, publishedYear, description, cover, asin, isbn, language, genres, tags, series, duration, matchConfidence
     }
 
     public init(from decoder: Decoder) throws {
@@ -106,6 +134,13 @@ public struct BookMatch: Decodable, Hashable, Identifiable, Sendable {
         series = ((try? container.decodeIfPresent([Series].self, forKey: .series)) ?? []).filter { !$0.name.isEmpty }
         durationMinutes = (try? container.decodeIfPresent(Double.self, forKey: .duration))
             ?? Self.text(container, .duration).flatMap(Double.init)
+        let rawConfidence = (try? container.decodeIfPresent(Double.self, forKey: .matchConfidence))
+            ?? Self.text(container, .matchConfidence).flatMap(Double.init)
+        if let rawConfidence, rawConfidence.isFinite, rawConfidence >= 0 {
+            matchConfidence = min(rawConfidence, 1)
+        } else {
+            matchConfidence = nil
+        }
     }
 
     /// A value as trimmed text, whether sent as text or a number; nil

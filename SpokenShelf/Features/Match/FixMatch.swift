@@ -134,7 +134,7 @@ struct FixMatchSheet: View {
             do {
                 let found = try await service.searchMatches(title: title, author: author, provider: provider, itemID: id)
                 guard !Task.isCancelled else { return }
-                results = found
+                results = BookMatch.rankedByConfidence(found)
             } catch {
                 guard !Task.isCancelled else { return }
                 results = nil
@@ -163,10 +163,31 @@ private struct MatchRow: View {
                 if let author = match.author { Text(author).font(.footnote).foregroundStyle(.secondary).lineLimit(large ? nil : 1) }
                 if let narrator = match.narrator { Text("Read by \(narrator)").font(.footnote).foregroundStyle(.secondary).lineLimit(large ? nil : 1) }
                 let facts = [match.publishedYear, match.durationMinutes.map(Self.length), match.series.first.map(MatchChanges.shown)].compactMap { $0 }
-                if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(large ? nil : 1) }
+                if let details = Self.detailsLine(confidencePercent: match.confidencePercent, facts: facts) {
+                    details
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(large ? nil : 1)
+                }
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private static func detailsLine(confidencePercent: Int?, facts: [String]) -> Text? {
+        let rest = facts.joined(separator: " · ")
+        switch (confidencePercent, rest.isEmpty) {
+        case (let percent?, false):
+            let badge = Text("\(percent)% match").fontWeight(.semibold).foregroundStyle(.primary)
+            return Text("\(badge) · \(rest)")
+        case (let percent?, true):
+            return Text("\(percent)% match").fontWeight(.semibold).foregroundStyle(.primary)
+        case (nil, false):
+            return Text(rest)
+        case (nil, true):
+            return nil
+        }
     }
 
     /// "7h 58m" from minutes.

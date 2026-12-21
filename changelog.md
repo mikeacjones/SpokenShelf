@@ -6,6 +6,12 @@ title: SpokenShelf Changelog
 
 All notable user-facing changes to SpokenShelf.
 
+## 1.3.3 — 21 December 2026
+
+- **Library scrolling stability:** Kept the Library navigation title inline above the scope bar, fixing a rapid vertical oscillation near the top of Books, Series, Authors, and Lists after a light upward scroll.
+- **Fix Match confidence ranking:** Display Audiobookshelf's match confidence percentage on Audible search results in Fix Match and rank results highest confidence first.
+- **Hide ebook-only libraries:** Hide synced ebook-only libraries from the Library switcher until ebook support is added, and automatically fall back to an audiobook library if an ebook-only library was previously selected.
+
 ## 1.3.2 — 16 December 2026
 
 - **Pull-to-refresh stability:** Fixed a crash when pulling to refresh Home while a library sync is already in progress (especially noticeable on slow or high-latency connections) by clearing the active sync handle inside the task before completion and coalescing queued full refreshes cleanly.

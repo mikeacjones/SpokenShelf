@@ -1602,6 +1602,7 @@ final class TagsGoneTests: XCTestCase {
 
     func test_aSyncDuringWhichTheLibraryWasSwitchedTellsNothing() async {
         server.secondLibrary = true
+        server.secondLibraryBooks = [.init(id: "c1", title: "Elsewhere", updatedAt: 1)]
         await cache.refresh(service: service)
         server.books[0].tags = ["Kids"]
         let cache = self.cache!
@@ -1609,6 +1610,45 @@ final class TagsGoneTests: XCTestCase {
         await cache.refresh(service: service, full: true)
         XCTAssertEqual(cache.selectedLibraryID, "lib2")
         XCTAssertTrue(told.isEmpty)
+    }
+
+    func test_ebookOnlyLibraryIsHiddenAndReappearsWhenAnAudiobookIsAdded() async {
+        server.secondLibrary = true
+        server.secondLibraryBooks = [
+            .init(id: "e1", title: "EPUB Only", updatedAt: 1, duration: 0, numAudioFiles: 0, numTracks: 0),
+        ]
+        await cache.refresh(service: service)
+        XCTAssertEqual(cache.libraries.map(\.id), ["lib"], "ebook-only library is hidden once synced")
+        cache.selectLibrary("lib2")
+        XCTAssertEqual(cache.selectedLibraryID, "lib", "cannot select a hidden ebook-only library")
+
+        server.secondLibraryBooks.append(.init(id: "a2", title: "Now An Audiobook", updatedAt: 2, addedAt: 2, duration: 1800, numAudioFiles: 1, numTracks: 1))
+        await cache.refresh(service: service, full: true)
+        XCTAssertEqual(cache.libraries.map(\.id), ["lib", "lib2"], "library reappears once it has a playable audiobook")
+    }
+
+    func test_previouslySelectedEbookOnlyLibraryFallsBackToAudiobookLibrary() async throws {
+        server.secondLibrary = true
+        server.secondLibraryBooks = [
+            .init(id: "e1", title: "EPUB Only", updatedAt: 1, duration: 0, numAudioFiles: 0, numTracks: 0),
+        ]
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set("lib2", forKey: "library.selected")
+        let fresh = LibraryCache(
+            database: try LibraryDatabase.temporary(),
+            localProgress: PlaybackProgressStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            defaults: defaults
+        )
+        await fresh.refresh(service: service)
+        XCTAssertEqual(fresh.libraries.map(\.id), ["lib"])
+        XCTAssertEqual(fresh.selectedLibraryID, "lib")
+    }
+
+    func test_emptyServerKeepsNonPodcastLibraryWhenNoneHaveAudiobooks() async {
+        server.books = []
+        await cache.refresh(service: service)
+        XCTAssertEqual(cache.libraries.map(\.id), ["lib"], "keeps non-podcast library when no library has audiobooks yet")
+        XCTAssertEqual(cache.selectedLibraryID, "lib")
     }
 }
 

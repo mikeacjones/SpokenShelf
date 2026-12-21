@@ -57,6 +57,27 @@ final class WideCanvasStateContinuityTests: XCTestCase {
         XCTAssertEqual(compactFrameInWindow.midX, window.bounds.midX, accuracy: 1.0)
     }
 
+    func test_libraryViewUsesInlineNavigationTitleWithTopSafeAreaBar() throws {
+        model.selectedTab = .library
+        let hosting = mountShell(
+            size: CGSize(width: 375, height: 812),
+            horizontal: .compact,
+            vertical: .regular
+        )
+
+        let tabBarController = try XCTUnwrap(findViewController(ofType: UITabBarController.self, in: hosting))
+        let nav = try XCTUnwrap(activeNavigationController(in: tabBarController))
+        XCTAssertEqual(nav.topViewController?.navigationItem.largeTitleDisplayMode, .never, "compact LibraryView must stay inline above safeAreaBar(edge: .top)")
+
+        applyViewport(
+            to: hosting,
+            size: CGSize(width: 1210, height: 834),
+            horizontal: .regular,
+            vertical: .regular
+        )
+        XCTAssertEqual(nav.topViewController?.navigationItem.largeTitleDisplayMode, .never, "regular LibraryView stays inline above safeAreaBar(edge: .top)")
+    }
+
     func test_appShellUsesTabBarOnlyBottomAccessoryAndPreservesTabAndNavigationPathsAcrossLiveResizes() async throws {
         let books = Array(model.cache.books.prefix(3))
         XCTAssertEqual(books.count, 3)

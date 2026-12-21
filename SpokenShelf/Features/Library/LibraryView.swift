@@ -191,6 +191,11 @@ struct LibraryView: View {
             }
         }
         .navigationTitle(cache.selectedLibrary?.name ?? "Library")
+        // Inline, not a collapsing large title: expanding or collapsing the
+        // navigation bar above `.safeAreaBar(edge: .top)` shifts the top safe
+        // area during gentle deceleration at the top of the list and traps
+        // the scroll view in a rapid frame-by-frame oscillation loop.
+        .navigationBarTitleDisplayMode(.inline)
         .toolbarTitleMenu {
             // With more than one account: every account's books together.
             if accounts.saved.count > 1, !model.isDemo {

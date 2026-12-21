@@ -173,4 +173,50 @@ final class MatchChangesTests: XCTestCase {
         XCTAssertEqual(Set(changes.fields.map(\.id)).count, changes.fields.count, "every line has its own identity")
         XCTAssertEqual(changes.update.metadata?.series, [.init(name: "Discworld", sequence: "1")])
     }
+
+    func test_matchConfidenceDecodesNumbersStringsClampsAndIgnoresInvalidValues() throws {
+        let json = #"""
+        [
+          {"title":"High","matchConfidence":0.946},
+          {"title":"StringVal","matchConfidence":"0.72"},
+          {"title":"OverOne","matchConfidence":1.4},
+          {"title":"Zero","matchConfidence":0},
+          {"title":"Negative","matchConfidence":-0.2},
+          {"title":"NullVal","matchConfidence":null},
+          {"title":"BadString","matchConfidence":"not-a-number"},
+          {"title":"Missing"}
+        ]
+        """#
+        let results = try JSONDecoder().decode([BookMatch].self, from: Data(json.utf8))
+        XCTAssertEqual(results.count, 8)
+        XCTAssertEqual(results[0].matchConfidence ?? -1, 0.946, accuracy: 0.0001)
+        XCTAssertEqual(results[0].confidencePercent, 95)
+        XCTAssertEqual(results[1].matchConfidence ?? -1, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(results[1].confidencePercent, 72)
+        XCTAssertEqual(results[2].matchConfidence, 1.0)
+        XCTAssertEqual(results[2].confidencePercent, 100)
+        XCTAssertEqual(results[3].matchConfidence, 0.0)
+        XCTAssertEqual(results[3].confidencePercent, 0)
+        XCTAssertNil(results[4].matchConfidence)
+        XCTAssertNil(results[4].confidencePercent)
+        XCTAssertNil(results[5].matchConfidence)
+        XCTAssertNil(results[6].matchConfidence)
+        XCTAssertNil(results[7].matchConfidence)
+    }
+
+    func test_rankedByConfidenceSortsDescendingPreservingTiesAndUnscoredOrder() {
+        let matches = [
+            BookMatch(title: "Low", matchConfidence: 0.62),
+            BookMatch(title: "Unscored 1"),
+            BookMatch(title: "Top 1", matchConfidence: 0.96),
+            BookMatch(title: "Top 2", matchConfidence: 0.96),
+            BookMatch(title: "Unscored 2"),
+            BookMatch(title: "Mid", matchConfidence: 0.85),
+        ]
+        let ranked = BookMatch.rankedByConfidence(matches)
+        XCTAssertEqual(ranked.map(\.title), ["Top 1", "Top 2", "Mid", "Low", "Unscored 1", "Unscored 2"])
+
+        let unscoredOnly = [BookMatch(title: "First"), BookMatch(title: "Second"), BookMatch(title: "Third")]
+        XCTAssertEqual(BookMatch.rankedByConfidence(unscoredOnly).map(\.title), ["First", "Second", "Third"])
+    }
 }
